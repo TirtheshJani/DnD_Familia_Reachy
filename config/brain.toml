@@ -74,11 +74,16 @@ speaker_glance_s = 4.0
 min_hold_s = 3.0
 idle_shift_s = 20.0
 home = "front"
-# Glance toward the voice: one read-only GET per turn to the daemon's /api/state/doa on
-# ROBOT_HOST (familiar_brain/robot_link.py). A turn waits at most
-# sound_direction_timeout_s for it; off when data/robot_caps.json says has_doa = false.
+# Glance toward the voice: a background thread in the brain GETs the daemon's read-only
+# /api/state/doa on ROBOT_HOST every sound_direction_poll_s (familiar_brain/robot_link.py),
+# each GET giving up after sound_direction_timeout_s, and keeps the last angle heard with
+# speech. A turn never waits on it: it uses that angle when it is at most
+# sound_direction_max_age_s old, since the line's speaker has stopped by the time the turn
+# reaches the brain. Off when data/robot_caps.json says has_doa = false.
 use_sound_direction = true
 sound_direction_timeout_s = 0.15
+sound_direction_poll_s = 0.2
+sound_direction_max_age_s = 3.0
 # Who is at the table (familiar_brain/faces.py). At most every face_check_s, on a line not
 # said to Rocky, the brain asks for one camera frame of its own, matches it against the
 # faces enrolled on purpose and answers it with nothing: no speech, no LLM. Only while

@@ -331,8 +331,12 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
     # Where the voice came from, for the director's glances (robot_link.py). launch.ps1
     # exports ROBOT_HOST; --skip-robot (FAMILIAR_NO_ROBOT=1) means there is no robot to ask.
     robot_link = (RobotLink(None if _no_robot_env() else (os.environ.get("ROBOT_HOST") or "").strip() or None,
-                            timeout_s=cfg.gaze.sound_direction_timeout_s)
+                            timeout_s=cfg.gaze.sound_direction_timeout_s,
+                            poll_s=cfg.gaze.sound_direction_poll_s,
+                            max_age_s=cfg.gaze.sound_direction_max_age_s)
                   if cfg.gaze.enabled and cfg.gaze.use_sound_direction else None)
+    if robot_link is not None:
+        robot_link.start()  # a no-op with no host or no DoA route
     # Who is at the table, behind the Eyes Open consent toggle (faces.py). pending is the
     # name an enrolment is waiting to give the next frame; last_look when the brain last
     # asked for one.
@@ -489,6 +493,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
     app.extensions["robot_status"] = _robot_status
 
     def close() -> None:
+        if robot_link is not None:
+            robot_link.close()
         tap_http.close()
         robot_http.close()
         upstream.close()
@@ -888,8 +894,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             state.set_cue(AWAKE)
         if kind is None:
             _rewind_if_revision(_history_key(req), now)
-        # Asked here, on the request thread, once per spoken line; never more than
-        # [gaze] sound_direction_timeout_s. Muted or asleep the head keeps still anyway.
+        # The last voice the mic array placed (robot_link.py polls it in the background), so
+        # this never waits on the robot. Muted or asleep the head keeps still anyway.
         bearing = (robot_link.bearing()
                    if robot_link is not None and kind is None and not (state.muted or state.asleep)
                    else None)

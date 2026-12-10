@@ -68,3 +68,93 @@ def test_brain_log_format_round_trips():
     line = logging.Formatter(LOG_FORMAT, LOG_DATEFMT).format(record)
     parsed = latency_report.parse_brain_records([line])
     assert len(parsed) == 1 and parsed[0][1] == rec
+
+
+def _s2s(ts: str, msg: str) -> str:
+    return f"2026-12-10 20:00:{ts} - [pipeline 0] {msg}"
+
+
+POST_LINE = 'httpx - INFO - HTTP Request: POST http://127.0.0.1:8090/v1/responses "HTTP/1.1 200 OK"'
+
+
+def test_requests_pair_with_their_transcript_by_order_across_a_new_turn():
+    """Review finding 22: table talk starts turn_8 while turn_7's reply is still out. The
+    request, first delta and 'Response done' lines carry no turn id; they belong to the
+    transcript they answer, not to whichever VAD turn was named last."""
+    s2s = [
+        _s2s("00,000", "speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=192ms, min=192ms, segment=192ms, turn=turn_7 rev=0)"),
+        _s2s("01,000", "speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=1000ms, active=800ms, turn=turn_7 rev=0)"),
+        _s2s("01,300", "speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=21"),
+        _s2s("01,350", "speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=384ms, min=384ms, segment=384ms, turn=turn_8 rev=0)"),
+        _s2s("01,400", POST_LINE),  # turn_7's request, logged after turn_8 began
+        _s2s("02,000", "run_s2s - INFO - LLM first text delta after 0.600 s"),
+        _s2s("02,100", "speech_to_speech.baseHandler - INFO - ResponsesApiModelHandler: 0.700 s"),
+        _s2s("03,000", "speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=1650ms, active=1200ms, turn=turn_8 rev=0)"),
+        _s2s("03,300", "speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=12"),
+        _s2s("04,400", POST_LINE),  # turn_8's own request: the brain ignores it
+        _s2s("04,420", "speech_to_speech.baseHandler - INFO - ResponsesApiModelHandler: 0.020 s"),
+        _s2s("06,000", "speech_to_speech.api.openai_realtime.handlers.response - INFO - Response done (status=completed) - this response: input_tokens=3168, output_tokens=17, audio=1.00s"),
+        _s2s("06,100", "speech_to_speech.api.openai_realtime.handlers.response - INFO - Response done (status=completed) - this response: input_tokens=0, output_tokens=0, audio=1.65s"),
+    ]
+    rep = latency_report.latency_report(s2s)
+    assert [t["turn"] for t in rep["turns"]] == ["turn_7"]
+    turn = rep["turns"][0]
+    assert turn["brain_request"] == "2026-12-10T20:00:01.400"
+    assert turn["first_token_source"] == "s2s_delta"
+    assert turn["speech_end_to_first_token_s"] == 1.0
+    assert turn["response_done"] == "2026-12-10T20:00:06.000"
+
+
+def test_a_cancelled_generation_gives_up_its_place_in_line():
+    """A request cancelled mid-generation never gets a 'Response done'; the next done is the
+    next request's."""
+    s2s = [
+        _s2s("00,000", "speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=1000ms, active=800ms, turn=turn_3 rev=0)"),
+        _s2s("00,300", "speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=21"),
+        _s2s("00,400", POST_LINE),
+        _s2s("00,900", "speech_to_speech.LLM.base_openai_compatible_language_model - INFO - LLM generation cancelled (stale speculative turn)"),
+        _s2s("01,000", "speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=900ms, active=600ms, turn=turn_3 rev=1)"),
+        _s2s("01,300", "speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=30"),
+        _s2s("01,400", POST_LINE),
+        _s2s("02,000", "speech_to_speech.baseHandler - INFO - ResponsesApiModelHandler: 0.600 s"),
+        _s2s("03,000", "speech_to_speech.api.openai_realtime.handlers.response - INFO - Response done (status=completed) - this response: input_tokens=3000, output_tokens=9, audio=2.00s"),
+    ]
+    turn = latency_report.latency_report(s2s)["turns"][0]
+    assert turn["brain_request"] == "2026-12-10T20:00:01.400"
+    assert turn["response_done"] == "2026-12-10T20:00:03.000"
+
+
+def test_a_reply_cancelled_by_table_talk_gives_up_its_place_in_line():
+    """As at 20:23:59 in the 2026-11-26 run: the reply was generated, then speech cancelled it
+    before it played, so it never got a 'Response done'. The next done is the next
+    request's, not the cancelled one's."""
+    s2s = [
+        _s2s("00,000", "speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=1000ms, active=800ms, turn=turn_85 rev=7)"),
+        _s2s("00,300", "speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=129"),
+        _s2s("00,400", POST_LINE),
+        _s2s("00,800", "speech_to_speech.baseHandler - INFO - ResponsesApiModelHandler: 0.481 s"),
+        _s2s("00,810", "speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: speech during pending response: cancelled, queue flushed"),
+        _s2s("01,000", "speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=2000ms, active=1500ms, turn=turn_86 rev=0)"),
+        _s2s("01,300", "speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=133"),
+        _s2s("01,400", POST_LINE),
+        _s2s("02,900", "speech_to_speech.baseHandler - INFO - ResponsesApiModelHandler: 1.500 s"),
+        _s2s("03,500", "speech_to_speech.api.openai_realtime.handlers.response - INFO - Response done (status=completed) - this response: input_tokens=3100, output_tokens=12, audio=2.00s"),
+    ]
+    rep = latency_report.latency_report(s2s)
+    assert [t["turn"] for t in rep["turns"]] == ["turn_86"]
+    assert rep["turns"][0]["response_done"] == "2026-12-10T20:00:03.500"
+
+
+def test_latency_report_on_real_overlapping_turns():
+    """s2s_overlap_turn186.log is lines 25837 to 25976 of the 2026-11-26 run's s2s.log
+    (19:43:47 to 19:44:03, player names scrubbed with summariser.scrub_players: none were
+    there). turn_185's addressed request is cancelled by turn_186's speech; its 'LLM
+    generation cancelled' line is logged inside turn_186. turn_186's first request is
+    cancelled too, and its second is answered (input_tokens=3220). turn_187 is ignored."""
+    rep = latency_report.latency_report(_lines("s2s_overlap_turn186.log"))
+    assert [t["turn"] for t in rep["turns"]] == ["turn_186"]
+    turn = rep["turns"][0]
+    assert turn["brain_request"] == "2026-11-26T19:43:52.661"
+    assert turn["first_token"] == "2026-11-26T19:43:53.109"
+    assert turn["response_done"] == "2026-11-26T19:43:53.791"
+    assert turn["speech_end_to_first_token_s"] == 2.783
