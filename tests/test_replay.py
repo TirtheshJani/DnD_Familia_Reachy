@@ -77,3 +77,42 @@ def test_cli_prints_the_report_as_json(capsys):
     assert replay_session.main([str(SAMPLE)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["lines"] == 300 and "mood_counts" in out
+
+
+def test_replay_passes_lines_to_a_reaction_classifier(cfg, persona):
+    """Optional: with a reaction classifier, a long table line with no rule hit can react.
+    Without one (the default) the same lines give no gesture, as before."""
+    lines = [
+        {"ts": 0.0, "text": "The old captain is dead and buried at sea."},
+        {"ts": 100.0, "text": "okay"},
+    ]
+    asked: list[str] = []
+
+    def classifier(text: str) -> str:
+        asked.append(text)
+        return "sad"
+
+    assert replay(lines, cfg=cfg, persona=persona).gestures == 0
+    report = replay(lines, cfg=cfg, persona=persona, reaction_classifier=classifier)
+    assert asked == ["The old captain is dead and buried at sea."]
+    assert report.mood_counts == {"sad": 1}
+
+
+def test_cli_reaction_embed_flag_uses_the_mood_matcher(cfg, capsys, monkeypatch):
+    from scripts import replay_session
+
+    built: list[tuple[float, float]] = []
+
+    class FakeMatcher:
+        def __init__(self, embed, prototypes, *, threshold, margin):
+            built.append((threshold, margin))
+            assert set(prototypes) >= {"sad", "amused"}
+
+        def __call__(self, text: str) -> str:
+            return "none"
+
+    monkeypatch.setattr(replay_session, "MoodMatcher", FakeMatcher)
+    monkeypatch.setattr(replay_session, "BgeEmbedder", lambda: None)
+    assert replay_session.main([str(SAMPLE), "--reaction-embed"]) == 0
+    assert built == [(cfg.motion.reaction_threshold, cfg.motion.reaction_margin)]
+    assert json.loads(capsys.readouterr().out)["lines"] == 300

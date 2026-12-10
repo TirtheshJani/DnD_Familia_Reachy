@@ -44,7 +44,7 @@ def test_table_mood_rules():
 
 
 def test_reaction_moods_are_the_narration_reactions_and_cheer():
-    assert REACTION_MOODS == ("amused", "cheer", "alarmed", "sad", "scared")
+    assert REACTION_MOODS == ("amused", "cheer", "alarmed", "sad", "scared", "curious", "joyful", "angry")
 
 
 def test_addressed_mood_rules_say_none_when_nothing_matches():

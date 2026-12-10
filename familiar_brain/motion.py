@@ -31,7 +31,9 @@ MoodClassifier = Callable[[str], str | None]
 # answer "none"; anything outside this tuple is no gesture. cheer is a victory for the
 # party (success), split from amused (happy) so a slain dragon does not get the grin a
 # joke gets; angry, joyful, and curious widen the living-creature palette.
-REACTION_MOODS: tuple[str, ...] = ("amused", "cheer", "alarmed", "sad", "scared")
+REACTION_MOODS: tuple[str, ...] = (
+    "amused", "cheer", "alarmed", "sad", "scared", "curious", "joyful", "angry",
+)
 
 # Lines shorter than this never reach the reaction call: "pass the chips" is not
 # narration, and the keyword rules already cover short outbursts. An AMBIENT line skips

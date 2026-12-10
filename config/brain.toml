@@ -35,6 +35,11 @@ min_gesture_gap_s = 6
 reaction_gap_s = 10
 mode_timeout_s = 300
 llm_reaction = false
+# Table reactions from the embedding mood match as well as the keyword rules; no LLM call.
+reaction = "embed"
+reaction_threshold = 0.72
+reaction_margin = 0.04
+mood_prototypes = "config/mood_prototypes.yaml"
 
 [speakers]
 enabled = true

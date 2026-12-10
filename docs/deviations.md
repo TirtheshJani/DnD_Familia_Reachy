@@ -1707,6 +1707,84 @@ Entries P36 to P39.
 
 Entries P40 to P42.
 
+## P40. Reactions that understand the line, without an LLM call (2026-12-09)
+
+New `familiar_brain/mood_match.py`: `MoodMatcher(embed, prototypes, *, threshold=0.62,
+margin=0.04)`, called with a line, answers a mood in `REACTION_MOODS` or `"none"`. It embeds
+every example line once at construction, takes each mood's closest example by cosine
+similarity, and answers the top mood only when that similarity is over `threshold` and beats
+the next mood's by at least `margin`. `load_prototypes(path)` reads
+`config/mood_prototypes.yaml`. `REACTION_MOODS` in `motion.py` now ends with `curious`,
+`joyful`, `angry` (the persona already maps them). `app.py` builds the matcher on the
+embedder the knowledge store already holds loaded and passes it to the Choreographer as
+`reaction_classifier` when `[motion] reaction = "embed"`. New `[motion]` keys, in
+`config.py` and `config/brain.toml`: `reaction` ("rules" or "embed"; anything else fails at
+load), `reaction_threshold`, `reaction_margin`, `mood_prototypes`. `replay()` takes an
+optional `reaction_classifier` (default None, so the existing replay is unchanged), and
+`scripts/replay_session.py --reaction-embed` builds the matcher with bge-small and the
+`[motion]` values.
+
+`config/mood_prototypes.yaml`: 88 lines, 10 to 12 per mood, written from real lines of the
+2026-11-26 session with every player and character name removed. Two passes changed the
+first draft after reading what each example line won on the full session: examples that
+carried dice numbers or table filler ("Twenty three and twenty seven to hit", "Okay, you're
+good. Let's go.", "Pardon me? What?") matched rules talk and logistics, so they were
+rewritten around the feeling and the numbers dropped; and 7 lines were added for scenes the
+session has few of (a death, a betrayal, a kill, treasure, a monster landing).
+
+Differs from the plan, or fills a gap it left:
+- `config/brain.toml` sets `reaction_threshold = 0.72`; the class and `config.py` keep the
+  plan's 0.62. bge-small similarities run high: the median best-example similarity over the
+  session's 742 distinct table lines of 5 or more words is 0.63, so at 0.62 the matcher fired
+  on 210 of them. Reading the lines that cleared each cut: above 0.72 nearly all are dramatic
+  table moments; between 0.66 and 0.72 about two thirds are logistics ("Uh and just go back
+  to my drink", "We're gonna come back to you", "It's also a good one"). The margin stays 0.04.
+- `config.py` defaults `reaction` to "rules", so a brain.toml without the key (and every
+  test config) behaves as before; `config/brain.toml` turns it on with "embed".
+- A mood name in the prototypes that is not in `REACTION_MOODS` raises `ValueError`, so a
+  typo cannot leave a mood silently dead.
+- If both `reaction = "embed"` and `llm_reaction = true` are set, embed wins. The LLM path is
+  otherwise untouched, but it now offers the model all 8 reaction moods while
+  `REACTION_INSTRUCTION` still describes 5 (it is off in brain.toml).
+- As with an LLM "none", a matcher "none" on an AMBIENT line suppresses the alarmed
+  fallback. The 2026-11-26 session has no AMBIENT lines, so the replay is not affected.
+- Tuning used the same session the examples were written from, so its numbers flatter the
+  matcher: many of the 70 lines it fires on are the lines the examples were drawn from, or
+  revisions of them. The earlier session of that night, `20261126-185453-dfb45e` (193 lines, not used for the
+  examples), is the held-out check below.
+- Known gap: a narrated death not like any session line ("The old captain is dead. We buried
+  him at sea this morning.") scores sad 0.67 with a clear margin, under 0.72, so it stays
+  quiet. Lowering the threshold to catch it lets the logistics band above through. Task 11
+  can revisit with the liveliness targets.
+- This shell has `SSL_CERT_FILE` pointing at a missing miniconda `cacert.pem`, which makes
+  sentence-transformers fail before it reads the cache. bge-small is cached on Windows; the
+  slow test and the replays below ran with `SSL_CERT_FILE` unset and `HF_HUB_OFFLINE=1`.
+
+Numbers (replay with `--reaction-embed`, `config/brain.toml`, `config/persona.yaml`; the
+"before" figures are the same command without the flag):
+- Full session `20261126-191123-88fd8f`: 65 gestures, 22.8 an hour (before 12, 4.21); scared
+  11, alarmed 12, sad 10, curious 8, amused 8, cheer 6, angry 5, joyful 5; at most 4 in any
+  60 s. The matcher clears the cut on 70 of the 742 distinct table lines of 5 or more words.
+- Held out, `20261126-185453-dfb45e`: 4 gestures, 17.8 an hour (before 2, 8.9). It fires on 2
+  of 98 distinct eligible lines: a lettuce joke (amused) and a threat at the table (angry).
+- Sample fixture: 12 gestures, 37.0 an hour (before 1).
+- Small talk: "pass the chips" 0.62, "I got Taco Bell before this" 0.60, "okay" 0.66,
+  "yeah" 0.62, all under 0.72; the last two have under 5 words and never reach the matcher.
+- Cost: about 24 ms a line on the laptop CPU; the model load (12.2 s) is the store's, paid at
+  start-up.
+
+Tests added in `tests/test_mood_match.py`: `test_obvious_lines_map_to_moods`,
+`test_small_talk_is_none`, `test_margin_blocks_ambiguous`, `test_threshold_blocks_weak_matches`,
+`test_answers_are_reaction_moods`, `test_unknown_mood_in_prototypes_fails_loudly`,
+`test_shipped_prototypes_cover_every_reaction_mood`, `test_shipped_prototypes_name_no_player`
+(skips without `config/players.txt`), `test_config_defaults_keep_rules_and_brain_toml_turns_embed_on`,
+`test_an_unknown_reaction_kind_fails_loudly`, `test_app_wires_the_matcher_when_reaction_is_embed`,
+and the slow `test_real_model_maps_table_lines` (bge-small, brain.toml threshold and margin).
+The fast tests use a keyword embedder with known geometry. In `tests/test_replay.py`:
+`test_replay_passes_lines_to_a_reaction_classifier`,
+`test_cli_reaction_embed_flag_uses_the_mood_matcher`. `tests/test_motion.py`
+`test_reaction_moods_are_the_narration_reactions_and_cheer` now expects the 8 moods.
+
 <!-- end of lane C section -->
 
 ### Integration (Task 13)

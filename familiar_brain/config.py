@@ -64,6 +64,14 @@ class Motion:
     mode_timeout_s: float = 300.0
     # Slot-1 LLM reaction classifier is opt-in; disabled by default to eliminate ReadTimeout stalls.
     llm_reaction: bool = False
+    # Reactions to table lines: "rules" is the keyword rules alone; "embed" adds the
+    # embedding mood match (mood_match.MoodMatcher), which costs no LLM call.
+    reaction: str = "rules"
+    # A mood wins when its closest example line is over the threshold and beats the
+    # next mood's by the margin (cosine similarity, bge-small).
+    reaction_threshold: float = 0.62
+    reaction_margin: float = 0.04
+    mood_prototypes: str = "config/mood_prototypes.yaml"
 
 
 @dataclass(frozen=True)
@@ -110,6 +118,8 @@ class Config:
 # still fails, so a typo is not silent.
 RETIRED_MOTION_KEYS = frozenset({"glance_gap_s", "tracking_linger_s"})
 
+REACTION_KINDS = ("rules", "embed")
+
 
 def load_config(path: Path | str) -> Config:
     raw = tomllib.loads(Path(path).read_text())
@@ -123,13 +133,16 @@ def load_config(path: Path | str) -> Config:
         raise ValueError(f"knowledge.embedder must be 'bge' or 'deterministic', got {k_raw.get('embedder')!r}")
     speakers_cfg = Speakers(**{"enabled": True, **raw["speakers"]}) if "speakers" in raw else Speakers()
     behavior_cfg = Behavior(**raw["behavior"]) if "behavior" in raw else Behavior()
+    motion_cfg = Motion(**{k: v for k, v in raw.get("motion", {}).items() if k not in RETIRED_MOTION_KEYS})
+    if motion_cfg.reaction not in REACTION_KINDS:
+        raise ValueError(f"motion.reaction must be one of {REACTION_KINDS}, got {motion_cfg.reaction!r}")
     return Config(
         server=Server(**raw["server"]),
         upstream=Upstream(**raw["upstream"]),
         gate=Gate(**raw["gate"]),
         paths=Paths(**raw["paths"]),
         knowledge=Knowledge(**k_raw),
-        motion=Motion(**{k: v for k, v in raw.get("motion", {}).items() if k not in RETIRED_MOTION_KEYS}),
+        motion=motion_cfg,
         speakers=speakers_cfg,
         behavior=behavior_cfg,
     )
