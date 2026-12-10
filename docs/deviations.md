@@ -1888,6 +1888,85 @@ brain.toml values, real `MoodMatcher` on the stored vectors: 40 to 90 an hour, n
 `test_critical_role_the_show_is_not_a_crit`. The slow `test_real_model_maps_table_lines`
 passes on the new prototypes and values.
 
+## P42. Rocky speaks like a creature, and answers what was asked (2026-12-09)
+
+`familiar_brain/responses_api.py`: new `clean_spoken(text) -> str` drops parenthesised and
+asterisked stage directions (an unclosed one to the end of the text) and a leading
+"Telepathically,", then tidies the spaces left behind. `SpokenFilter` applies it to a stream
+of deltas: text after a still-open "(" or "*" is held until it closes, and the start of a
+reply is held while it could still become "Telepathically", so a direction split across
+deltas is caught. `clean_spoken_frames(frames)` wraps the upstream SSE frames; `app.py`'s
+streaming generator now iterates `clean_spoken_frames(upstream.stream(...))`. Deltas that
+clean to nothing are dropped, and so is a message item with no text left, so a reply that
+was only a stage direction goes out as an empty response, is logged at INFO ("reply was
+only stage directions, spoken as nothing"), and does not count as spoken (no `mark_spoke`,
+no follow-up window). The two real replies: "(Rocky remains motionless, observing the
+sudden surge in vocal volume and kinetic energy.)" (s2s.log, 19:05:48) becomes nothing;
+"Telepathically, I signal my readiness, Brokk." (19:13:31) becomes "I signal my readiness, Brokk."
+
+`familiar_brain/persona.py`: the two rules, in the plan's words, in the fixed part of the
+prompt. "Say only words Rocky speaks aloud. Never describe your own actions, never use
+brackets, never say 'telepathically'." opens the "Fixed rules that override anything above"
+block; "When asked to roll, call the roll tool and then say the result in one short
+sentence." ends the roll tool block. Both are string definitions only; the line that joins
+the blocks, which Lane B reorders for the stable prefix, is untouched.
+
+`familiar_brain/gate.py`: an introduction is a naming and so ADDRESSED: "this is Rocky",
+"meet Rocky", "say hi/hello (to) Rocky" when the name ends its clause, and "Rocky, say
+hi/hello". It is checked before the adjective rule, because "This is Rocky." read as the
+copula adjective ("the path is rocky.") and was ignored four times at 19:42. "This is
+rocky terrain." still reads as the adjective.
+
+`config/lexicon.tsv`: `Roggy` added as a variant of Rocky. Searched: every word in the full
+session log (1,438 lines) and the `Live:`/`USER:` lines of `s2s.log` starting ro-, ra[ck]-,
+ri[ck]-, rog-, rok-, "rock + word", plus lucky, hockey, rocco. Found:
+- "Roggy say hi." (19:42:54, 32 s after "This is Rocky."; the Evidence section's "Rocky,
+  say hi"). Added. With it the line reaches the gate as "Rocky say hi." and is ADDRESSED.
+- "Actually, Rock dear (or deer), will you feature/theater and get me a refresher?" (19:38:40,
+  about twenty partials in s2s.log). Not added: "Jill was Rock's character" earlier in the
+  session shows Rock is also a person's name at that table, and two words cannot be mapped
+  safely by this lexicon.
+- Rocco (19:33, an invitation handed to a character), Rocka and Raka (Thraka), rocket and
+  rocketed (the word): not the familiar.
+The comment "Rocky needs no entry: it transcribes cleanly." is replaced with these findings.
+
+Differs from the plan, or fills a gap it left:
+- The speech rule renders the persona name (`f"... words {p.name} speaks aloud ..."`), so it
+  is the plan's exact sentence for Rocky and does not name Rocky in a prompt for another
+  persona.
+- A rule against stage directions was taken out after the 2026-09-16 live measurements
+  (every wording then made Gemma write movement calls as text). This wording is new and not
+  measured live; the comment in `persona.py` and the docstring of
+  `test_fixed_blocks_carry_no_rule_against_stage_directions` now say so. That test still
+  passes, since none of its phrases appear. Task 14 must try a movement request ("Rocky,
+  look to your left") as well as a roll, and `clean_spoken` stays as the backstop either way.
+- Square brackets are not stripped; the plan names parentheses and asterisks. A real
+  parenthetical such as "a 17 (12 plus 5)" is dropped too.
+- The message item (`response.output_item.done`, which speech-to-speech keeps as the
+  assistant turn in its history) is cleaned as well as the deltas, so the history does not
+  teach the model its own stage directions. `response.output_text.done` and the text inside
+  `response.completed` are left as llama sent them: speech-to-speech does not read them
+  (docs/protocol-notes.md 2). The non-streaming path (warmup, compaction) is not filtered.
+- The introduction rule also wakes Rocky on a DM line ending "this is Rocky." about terrain.
+  Accepted: the plan asks for introductions to be addressed.
+
+Numbers: `scripts/replay_session.py` on the full 2026-11-26 session (rules only, no lexicon in
+the replay) gives `addressed` 15, up from 10: the four "This is Rocky." revisions and one
+follow-up inside the window they open.
+
+Tests added: in `tests/test_app_integration.py`, `test_clean_spoken_strips_stage_directions`
+(the two real replies plus asterisks, a mid-sentence and an unclosed parenthesis),
+`test_clean_spoken_handles_split_delta` (a parenthesis and "Telepathically," each split
+across deltas, through the app's stream), `test_stage_direction_only_reply_is_spoken_as_nothing`,
+`test_roll_request_offers_roll_tool` (with `config/persona.example.yaml`, the request to
+llama for "Rocky, can you roll the dice?" offers `roll` and carries the rule); in
+`tests/test_gate.py`, `test_introduction_is_addressed` (8 lines including the real 19:42
+segment), `test_misheard_name_from_real_session_is_addressed` ("Roggy say hi." through the
+shipped lexicon) and "This is rocky terrain." in the adjective list; in
+`tests/test_persona.py`, `test_prompt_has_speech_rules`. `tests/test_r3_nephria.py` has 3
+failures in this worktree before and after the change: they need gitignored files under
+`data/notes/` that only the main checkout has.
+
 <!-- end of lane C section -->
 
 ### Integration (Task 13)

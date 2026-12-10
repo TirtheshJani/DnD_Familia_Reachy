@@ -2,8 +2,13 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
+import re
 import time
 import uuid
+from typing import Iterable, Iterator
+
+log = logging.getLogger("familiar.responses")
 
 IDLE_TOOL = "idle_do_nothing"
 CAMERA_TOOL = "camera"
@@ -186,3 +191,113 @@ def with_instructions_and_tools(req: dict, *, instructions: str, extra_tools: li
     have = {t.get("name") for t in out.get("tools") or []}
     out["tools"] = list(out.get("tools") or []) + [t for t in extra_tools if t.get("name") not in have]
     return out
+
+
+# Text-to-speech reads whatever the model writes. On 2026-11-26 Rocky said aloud
+# "(Rocky remains motionless, observing the sudden surge in vocal volume and kinetic
+# energy.)" and "Telepathically, I signal my readiness, Brokk."
+_STAGE = re.compile(r"\([^()]*\)|\*[^*]*\*")
+_UNCLOSED = re.compile(r"[(*][^()*]*$")
+_TELEPATHIC = re.compile(r"^\s*telepathically\b[,.:]?\s*", re.IGNORECASE)
+_SPACE_BEFORE_PUNCT = re.compile(r"\s+([.,!?;:])")
+_SPACES = re.compile(r"\s{2,}")
+
+
+def clean_spoken(text: str) -> str:
+    """The words of a reply that are meant to be heard: parenthesised and asterisked
+    stage directions dropped (an unclosed one to the end of the text), and a leading
+    "Telepathically," dropped. "" when nothing is left."""
+    text = _UNCLOSED.sub("", _STAGE.sub(" ", text))
+    text = _TELEPATHIC.sub("", text)
+    text = _SPACE_BEFORE_PUNCT.sub(r"\1", text)
+    return _SPACES.sub(" ", text).strip()
+
+
+def _safe_end(text: str) -> int:
+    """Where the first still-open "(" or "*" starts; the text before it can be spoken."""
+    paren_at, depth, star_at = None, 0, None
+    for i, ch in enumerate(text):
+        if ch == "(":
+            if depth == 0:
+                paren_at = i
+            depth += 1
+        elif ch == ")" and depth:
+            depth -= 1
+        elif ch == "*":
+            star_at = i if star_at is None else None
+    return min((i for i in (paren_at if depth else None, star_at) if i is not None), default=len(text))
+
+
+class SpokenFilter:
+    """clean_spoken over streamed deltas. Text after an open "(" or "*" is held until it
+    closes, and the start of a reply is held while it could still be "Telepathically",
+    so a stage direction split across deltas is still caught."""
+
+    def __init__(self) -> None:
+        self.raw = ""
+        self.spoken = ""
+
+    def feed(self, delta: str) -> str:
+        self.raw += delta
+        return self._advance(self.raw[:_safe_end(self.raw)], final=False)
+
+    def flush(self) -> str:
+        return self._advance(self.raw, final=True)
+
+    def _advance(self, text: str, *, final: bool) -> str:
+        cleaned = clean_spoken(text)
+        if not final and not self.spoken and "telepathically".startswith(cleaned.lower()):
+            return ""
+        if not cleaned.startswith(self.spoken):
+            return ""
+        new, self.spoken = cleaned[len(self.spoken):], cleaned
+        return new
+
+
+def _frame_event(frame: str) -> dict | None:
+    for line in frame.splitlines():
+        if line.startswith("data: "):
+            try:
+                return json.loads(line[6:])
+            except json.JSONDecodeError:
+                return None
+    return None
+
+
+def clean_spoken_frames(frames: Iterable[str]) -> Iterator[str]:
+    """The upstream SSE frames with clean_spoken applied to what will be heard: the text
+    deltas (spoken by text-to-speech) and the message item (kept in the client's history).
+    A reply with nothing left after cleaning goes out with no text and no message item,
+    which speech-to-speech speaks as nothing."""
+    filt, last_delta = SpokenFilter(), None
+
+    def finish_text() -> Iterator[str]:
+        tail = filt.flush()
+        if tail:
+            yield sse({**last_delta, "delta": tail})
+        if filt.raw.strip() and not filt.spoken:
+            log.info("reply was only stage directions, spoken as nothing: %r", filt.raw[:200])
+
+    for frame in frames:
+        ev = _frame_event(frame) or {}
+        etype = ev.get("type")
+        if etype == "response.output_text.delta":
+            last_delta = ev
+            text = filt.feed(str(ev.get("delta") or ""))
+            if text:
+                yield sse({**ev, "delta": text})
+            continue
+        if last_delta is not None:
+            yield from finish_text()
+            filt, last_delta = SpokenFilter(), None
+        item = ev.get("item") or {}
+        if etype == "response.output_item.done" and item.get("type") == "message":
+            content = [{**p, "text": clean_spoken(p["text"])} if isinstance(p.get("text"), str) else p
+                       for p in item.get("content") or [] if isinstance(p, dict)]
+            if not any(p.get("text") for p in content):
+                continue
+            yield sse({**ev, "item": {**item, "content": content}})
+            continue
+        yield frame
+    if last_delta is not None:
+        yield from finish_text()

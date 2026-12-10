@@ -54,6 +54,7 @@ from familiar_brain.persona import load_persona, render_system_prompt
 from familiar_brain.profiles import CampaignManager
 from familiar_brain.responses_api import (
     IDLE_TOOL,
+    clean_spoken_frames,
     continuation_kind,
     empty_response_events,
     idle_items,
@@ -834,7 +835,9 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                 # (docs/protocol-notes.md 2).
                 for ev in item_events(preface):
                     yield sse(ev)
-                for frame in upstream.stream(outgoing, must_speak=True):
+                # Stage directions are dropped before text-to-speech hears them, so a
+                # reply that was nothing else counts as not spoken (deviation P42).
+                for frame in clean_spoken_frames(upstream.stream(outgoing, must_speak=True)):
                     if "response.output_text.delta" in frame:
                         spoke = True
                     yield frame

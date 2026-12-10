@@ -85,11 +85,30 @@ def test_fixed_blocks_carry_no_rule_against_stage_directions(tmp_path: Path):
     "move_head(direction=left)" and the head never moved. The shipped wording also made
     Rocky decline to give its name. Without the rule, movement requests were called 12
     of 12 and stage directions were rare. Measure movement, roll and camera requests
-    before putting any such rule back."""
+    before putting any such rule back. The 2026-12-09 plan put one back in its own
+    wording (test_prompt_has_speech_rules, deviation P42); it is unmeasured live."""
     p = tmp_path / "persona.yaml"; p.write_text(GOOD)
     rules = render_system_prompt(load_persona(p)).lower()
     for phrase in ("stage direction", "asterisk", "spoken aloud", "your own movements", "by name"):
         assert phrase not in rules, phrase
+
+
+SPEECH_RULE = ("Say only words Rocky speaks aloud. Never describe your own actions, never use "
+               "brackets, never say 'telepathically'.")
+ROLL_RULE = "When asked to roll, call the roll tool and then say the result in one short sentence."
+
+
+def test_prompt_has_speech_rules():
+    """2026-11-26: Rocky spoke "(Rocky remains motionless, observing...)" and
+    "Telepathically, I signal my readiness", and answered a roll request with talk. The
+    two rules sit in the fixed rules, so they are the same in every mode and on every
+    turn whatever was retrieved or whoever spoke."""
+    per = load_persona(Path(__file__).parent.parent / "config" / "persona.example.yaml")
+    for prompt in (render_system_prompt(per),
+                   render_system_prompt(per, "What you know: the bridge is out.", mode="thinking",
+                                        speaker_role="DM")):
+        assert SPEECH_RULE in prompt
+        assert ROLL_RULE in prompt
 
 
 def test_thinking_mode_changes_only_the_length_block(tmp_path: Path):
