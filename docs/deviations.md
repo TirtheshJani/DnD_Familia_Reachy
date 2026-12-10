@@ -1695,6 +1695,67 @@ lines with known rule hits and a gap-blocked one; asserts the whole report),
 
 Entries P32 to P35.
 
+## P32. GazeDirector, the look-around brain (2026-12-09)
+
+New `familiar_brain/gaze.py`: `GazeConfig` (frozen dataclass, the plan's seven fields and
+defaults: `engage_s` 8, `max_lock_s` 6, `look_away_s` 2, `speaker_glance_s` 4, `min_hold_s` 3,
+`idle_shift_s` 20, `home` "front"), `GazeCommand`, and `GazeDirector(cfg, clock, rng)` with
+`on_line(*, addressed, awake, bearing=None, known_face=None)`, `on_reply_start()` and the
+`tracking` property. One state machine; no threads, no I/O, the clock and `random.Random`
+are injected. Nothing calls it yet: Task 3 wires it into `Attention` and adds the `[gaze]`
+table to `familiar_brain/config.py` and `config/brain.toml`, so this task touches neither
+(the plan lists only `gaze.py` and its test for Task 2).
+
+Behaviour, in the plan's priority order:
+- Not awake: `[("track", False)]` on the first such line, even if tracking was already off,
+  then nothing (also from `on_reply_start`) until a line arrives awake. Sleep closes the
+  engage window and any look-away.
+- Addressed: opens or extends the engage window to `now + engage_s`; `("track", True)` only
+  if tracking is off (never a repeated toggle, which would reset the app's speaking handoff).
+  Addressed during a look-away resumes tracking at once.
+- Inside the window: after `max_lock_s` of unbroken tracking, `("track", False), ("look",
+  "down")`; once `look_away_s` has passed, `("track", True)` on the next line.
+- Outside the window: tracking is released with `("track", False)` on the first line after
+  the window closes, and that line may also carry a look. A `bearing` different from the
+  current gaze, with at least `min_hold_s` since the last move, gives `("look", bearing)`. A
+  line with no bearing gives an idle look from left, front, right, never the same as the
+  current gaze, `home` weighted 2 to 1. `up` is never emitted; `down` only for look-aways.
+
+Where the plan left it open:
+- Current gaze: the last direction looked. While tracking it is the addressing line's
+  `bearing` when there was one, else unknown (`None`), so after release any placed voice
+  counts as different and gets a glance. It starts at `home`.
+- A "move" (for `min_hold_s` and the idle interval) is any look and any `("track", True)`;
+  releasing tracking is not a move, since the head stays where the tracker left it.
+  `min_hold_s` applies to glances and idle looks, not to tracking on being addressed or to
+  the look-away. The first line of a session may move at once (no previous move).
+- `speaker_glance_s` has no rule in the plan's behaviour text. It is used as the length of a
+  glance: after a glance at a voice, a line with no bearing starts the idle look-around once
+  `speaker_glance_s` has passed, instead of waiting the full `idle_shift_s`.
+- A placed voice that is already where Rocky looks gives nothing, not an idle shift.
+- `on_reply_start` (no behaviour given): Rocky starting to speak extends the engage window to
+  at least `now + engage_s` and turns tracking on if it is off. Task 3 decides whether to call
+  it.
+- `known_face` is accepted and unused until Task 5.
+- Ticks happen only on lines, as the plan's architecture says, so tracking is released on the
+  first line after `engage_s`, not at `engage_s` exactly.
+
+Tests added in `tests/test_gaze.py`, the plan's eight: `test_addressed_turns_tracking_on`,
+`test_tracking_released_after_engage_window`, `test_max_lock_forces_look_away_then_resumes`,
+`test_glance_follows_bearing`, `test_min_hold_between_glances` (alternating left and right
+every second for 60 s: moves at least 3 s apart, at most 21),
+`test_idle_shift_varies_direction` (six hours with no voice: only left, front, right, never
+twice running, at least 20 s apart; front 35 to 45% of shifts, the share that "home twice as
+likely" gives with no repeats), `test_no_face_never_tracks_forever` (200 non-addressed lines
+over an hour: never tracking, at least 50 looks), `test_not_awake_emits_single_track_off`.
+Beyond the plan: `test_gaze_config_defaults`,
+`test_addressed_during_look_away_resumes_tracking_at_once`,
+`test_glance_gives_way_to_idle_after_speaker_glance_s`,
+`test_glance_after_engagement_released`,
+`test_not_awake_from_the_start_still_sends_track_off_once`,
+`test_waking_after_sleep_starts_fresh`, `test_reply_start_holds_eye_contact`,
+`test_reply_start_when_idle_turns_tracking_on`. 16 tests, 0.3 s.
+
 <!-- end of lane A section -->
 
 ### Lane B: responsiveness (Tasks 6 to 9)
