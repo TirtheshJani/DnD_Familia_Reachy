@@ -213,6 +213,8 @@ S2S_ARGS=(
   --responses_api_stream
   --enable_live_transcription
   --thresh 0.6 --chat_size 12
+  # Off: its background history compaction call collides with live replies on llama slot 0.
+  --compact_history False
   --smart_turn_max_wait_ms 800 --unanswered_reopen_ms 1500
 )
 
