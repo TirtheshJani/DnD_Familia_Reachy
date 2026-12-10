@@ -416,3 +416,81 @@ def test_gaze_disabled_keeps_always_on(make_env):
     client.post("/api/unmute")
     fake.chat_replies.append("IGNORE")
     assert _calls(_say(client, "back again")) == [TRACK_ON, ("play_emotion", {"emotion": "welcoming"})]
+
+
+def _turn(client, items):
+    resp = client.post("/v1/responses", json={"model": "familiar", "stream": True, "tools": [],
+                                              "input": items})
+    resp.get_data()
+    return resp
+
+
+SYSTEM = {"role": "system", "content": "You are in a spoken conversation."}
+
+
+def test_a_revised_quiet_line_carries_the_look_its_dropped_version_took(make_env):
+    """speech-to-speech drops the superseded version's tool calls, look included. The
+    revision must send the same look, not a bare idle because the director thinks the head
+    already moved."""
+    client, fake, _, app = make_env(GAZE_ON)
+    fake.chat_replies.append("IGNORE")
+    first = _calls(_turn(client, [SYSTEM, {"role": "user", "content": "the door creaks"}]))
+    assert len(first) == 1 and first[0][0] == "move_head"
+    fake.chat_replies.append("IGNORE")
+    revised = _calls(_turn(client, [SYSTEM, {"role": "user", "content": "the door groans"}]))
+    assert revised == first
+
+
+def test_the_reply_restarts_the_directors_lock_at_its_first_word(make_env, monkeypatch):
+    """Rocky starting to talk restarts the lock and the engage window, from the request's
+    stream, once per reply, and only on a reply that speaks."""
+    from familiar_brain.gaze import GazeDirector
+
+    started = []
+    monkeypatch.setattr(GazeDirector, "on_reply_start", lambda self: started.append(self))
+    client, fake, _, app = make_env(GAZE_ON)
+    fake.chat_replies.append("IGNORE")
+    _say(client, "the door creaks")
+    assert started == []
+    fake.responses_events.append([{"type": "response.output_text.delta", "delta": "Two "},
+                                  {"type": "response.output_text.delta", "delta": "coppers."},
+                                  {"type": "response.completed", "response": {"output": []}}])
+    resp = _say(client, "Rocky, what does it cost?")
+    assert "response.output_text.delta" in _types(resp)
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("wake", ["unmute", "deep_night"])
+def test_waking_resends_the_tracking_the_director_wants(make_env, wake):
+    """The native robot client switches its face tracker on by itself when it wakes, and
+    toggles go out only on a change. After a wake the brain no longer knows the tracker's
+    state, so the next turn sends the director's wanted toggle (here off) again."""
+    client, fake, _, app = make_env(GAZE_ON)
+    assert TRACK_ON in _calls(_say(client, "Rocky, hello"))
+    if wake == "unmute":
+        client.post("/api/mute")
+    else:
+        client.post("/api/deep_night", json={"asleep": True})
+    fake.chat_replies.append("IGNORE")
+    assert _calls(_say(client, "moving on")) == [TRACK_OFF, ("play_emotion", {"emotion": "sleepy"})]
+    if wake == "unmute":
+        client.post("/api/unmute")
+    else:
+        client.post("/api/deep_night", json={"asleep": False})
+    assert app.extensions["brain_state"].tracking is None
+    fake.chat_replies.append("IGNORE")
+    calls = _calls(_say(client, "back again"))
+    assert calls[0] == TRACK_OFF
+    assert calls[-1] == ("play_emotion", {"emotion": "welcoming"})
+    assert app.extensions["brain_state"].tracking is False
+
+
+def test_a_spoken_wake_resends_the_tracking_the_director_wants(make_env):
+    client, fake, _, app = make_env(GAZE_ON)
+    assert TRACK_ON in _calls(_say(client, "Rocky, hello"))
+    fake.chat_replies.append("IGNORE")
+    assert _calls(_say(client, "Deep night falls")) == [TRACK_OFF, ("play_emotion", {"emotion": "sleepy"})]
+    fake.chat_replies.append("IGNORE")
+    calls = _calls(_say(client, "Good morning everyone"))
+    assert calls[0] == TRACK_OFF
+    assert ("play_emotion", {"emotion": "welcoming"}) in calls

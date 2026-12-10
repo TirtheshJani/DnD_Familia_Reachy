@@ -123,10 +123,11 @@ LOG_DATEFMT = "%Y-%m-%dT%H:%M:%S"
 class _PrefaceStart:
     """The one-shot state a preface spends, as it stood before the preface ran."""
 
-    tracking: bool
+    tracking: bool | None
     gesture_at: float
     reaction_at: float
     cue: str | None
+    gaze: tuple | None = None  # GazeDirector.snapshot(), with [gaze] on
 
 
 def _without_gestures(req: dict, *, hide_camera: bool = False) -> dict:
@@ -325,8 +326,9 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
         reaction_classifier=reaction_classifier,
         behavior_provider=behavior.snapshot,
     )
-    # [gaze] off keeps the old always-on tracking (attention.py).
-    attention = Attention(state=state, director=GazeDirector(cfg.gaze, time.time, random.Random())
+    # [gaze] off keeps the old always-on tracking (attention.py). The director only measures
+    # intervals, so a wall-clock step must not freeze it.
+    attention = Attention(state=state, director=GazeDirector(cfg.gaze, time.monotonic, random.Random())
                           if cfg.gaze.enabled else None)
     # Where the voice came from, for the director's glances (robot_link.py). launch.ps1
     # exports ROBOT_HOST; --skip-robot (FAMILIAR_NO_ROBOT=1) means there is no robot to ask.
@@ -699,12 +701,21 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
     # from. Only the streamed utterance path reads or writes it.
     last_utterance: dict = {"key": None, "at": float("-inf"), "start": None}
 
+    def _tracking_unknown_after_wake() -> None:
+        """Rocky wakes (an unmute, or the end of Deep Night). The native robot client
+        (reachy_familiar creature.py wake_from_sleep_pose) switches its face tracker on by
+        itself then, and a toggle goes out only on a change, so the brain no longer knows
+        the tracker's state: None makes the next turn send the toggle the director wants."""
+        state.tracking = None
+
     def _preface_start() -> _PrefaceStart:
         cue = state.consume_cue()  # BrainState has no peek; put it straight back
         if cue:
             state.set_cue(cue)
+        director = attention.director
         return _PrefaceStart(tracking=state.tracking, gesture_at=choreo.last_at,
-                             reaction_at=choreo.last_reaction_at, cue=cue)
+                             reaction_at=choreo.last_reaction_at, cue=cue,
+                             gaze=director.snapshot() if director is not None else None)
 
     def _rewind_if_revision(key: str | None, now: float) -> None:
         """Put back what a superseded version of this utterance spent, before its revision's
@@ -714,9 +725,10 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
         If the player carries on inside its reopen window, it replaces that user message
         with a transcript of the longer audio, asks again, and drops everything the first
         response sent, gestures included. A preface spends state only once: a tracking
-        toggle goes out only on a change, a cue only once, and a gesture starts its gap.
-        Without this the revision the robot does get carries none of them, so Rocky never
-        tracks at all, or keeps following faces after a mute.
+        toggle goes out only on a change, a cue only once, a gesture starts its gap, and the
+        GazeDirector records a look. Without this the revision the robot does get carries
+        none of them, so Rocky never tracks at all, keeps following faces after a mute, or
+        never makes the look the director thinks it made.
 
         A revision has the same history before its last user message, because the message
         is replaced in place and user messages carry no id on the wire. The line after any
@@ -730,6 +742,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             state.tracking = previous.tracking
             choreo.last_at = previous.gesture_at
             choreo.last_reaction_at = previous.reaction_at
+            if previous.gaze is not None and attention.director is not None:
+                attention.director.restore(previous.gaze)
             if previous.cue:
                 state.set_cue(state.consume_cue() or previous.cue)
         last_utterance.update(key=key, at=now, start=_preface_start())
@@ -864,6 +878,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                 state.disarm_speak_now()
                 if not state.muted:
                     state.set_cue(AWAKE)
+                    _tracking_unknown_after_wake()
             state.remember(text)
             decision = gate.decide(state.recent_segments, speaker_role=speaker_role)
             timer.mark("gate")
@@ -937,6 +952,9 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                 # reply that was nothing else counts as not spoken (deviation P42).
                 for frame in clean_spoken_frames(upstream.stream(outgoing, must_speak=True)):
                     if "response.output_text.delta" in frame:
+                        if not spoke and attention.director is not None:
+                            # Rocky starts talking: eye contact holds through the reply.
+                            attention.director.on_reply_start()
                         spoke = True
                         timer.mark_once("first_token")
                     yield frame
@@ -1022,6 +1040,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
         state.disarm_speak_now()
         if not state.asleep:
             state.set_cue(AWAKE)
+            _tracking_unknown_after_wake()
         _publish_state()
         return jsonify(ok=True)
 
@@ -1057,6 +1076,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                 state.disarm_speak_now()
                 if not state.muted:
                     state.set_cue(AWAKE)
+                    _tracking_unknown_after_wake()
         _publish_state()
         return jsonify(asleep=state.asleep, muted=state.muted)
 
