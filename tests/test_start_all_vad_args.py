@@ -49,3 +49,11 @@ def test_start_all_reply_grace_after_an_incomplete_turn() -> None:
     args = _s2s_args()
     assert _flag(args, "--smart_turn_max_wait_ms") == "800"
     assert _flag(args, "--unanswered_reopen_ms") == "1500"
+
+
+def test_start_all_turns_off_history_compaction() -> None:
+    """s2s compacts history with a background, non-streamed LLM call once the chat passes
+    chat_size. The brain pins it to llama slot 0, where it collides with the next live
+    reply and corrupts both. Off, s2s evicts the oldest turn synchronously instead."""
+    args = _s2s_args()
+    assert _flag(args, "--compact_history") == "False"
