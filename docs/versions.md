@@ -425,3 +425,27 @@ Targets: addressed `median <= 1,500 ms`, `p95 <= 2,500 ms`; unaddressed turns do
   - VRAM stayed flat throughout: `9,169 MiB` (0s) -> `9,181 MiB` (30s) -> `9,231 MiB` (60s) -> `9,180 MiB` (90s) -> `9,183 MiB` (120s) -> `9,182 MiB` (150s) -> `9,183 MiB` (180s) -> `9,187 MiB` (193.1s, `2809 MiB free`).
   - Clean shutdown verified (`LEFTOVER_PROCS: none`).
 
+
+---
+
+## Robot capabilities probe (2026-12-09)
+
+`scripts/probe_robot.py 10.0.0.100` (the address `reachy-mini.local` resolved to, as
+`scripts/launch.ps1` resolves it), 2 s timeout, GET only:
+
+```json
+{
+  "daemon_version": "1.16.0",
+  "app_version": null,
+  "has_doa": true,
+  "has_tracking_face": true,
+  "reachable": true
+}
+```
+
+- The daemon is now 1.16.0, so the 1.10.0 in the pinned versions table above is out of date.
+- `GET /api/state/doa` and `GET /api/media/tracking/face` both answer 200, so sound direction
+  (Task 4) and the daemon face tracking route are available on this robot.
+- `app_version` is null because no app was running: `GET /api/apps/current-app-status`
+  returned `null`. The probe reports the app version only while `reachy_mini_conversation_app`
+  is the running app. Run the probe again with the app started to record it.

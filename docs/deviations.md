@@ -1590,6 +1590,39 @@ Filled in by Task 1 (before) and Task 13 (after).
 
 Entries P30 and P31.
 
+## P30. Preflight and robot probe (2026-12-09)
+
+Step 1 (commit the uncommitted edits to `local-edits-2026-12-09`, branch `rocky-gaze` from
+`main`, merge, record the baseline) was done before this entry; the baseline is above.
+
+New `scripts/probe_robot.py`: `probe(host, timeout=2.0) -> dict` with keys `daemon_version`,
+`app_version`, `has_doa`, `has_tracking_face`, `reachable`. It makes GETs only, with one
+`requests.Session`: `/api/daemon/status` (the `version` key), `/api/apps/current-app-status`,
+`/api/state/doa`, `/api/media/tracking/face`. A capability is present when its route answers
+200. If the daemon status does not answer, it returns all false at once without trying the
+other routes, so an unroutable host costs one timeout, not four. The CLI takes the host as an
+optional argument (default `ROBOT_HOST`, else `reachy-mini.local`; `host:port` is accepted),
+prints the dict as JSON and writes it to `data/robot_caps.json` (gitignored, `--out` to change).
+
+Differs from the plan, or fills a gap it left:
+- The plan does not say where `app_version` comes from. It is read from
+  `/api/apps/current-app-status` (`info.version`, else `version`), and only when the running
+  app is `reachy_mini_conversation_app`, for the same reason `robot_connect` trusts that status
+  only for its own app. With no app running it is null.
+- Two tests beyond the two the plan names, and a CLI test.
+
+Tests added in `tests/test_probe_robot.py`: `test_probe_reports_caps_from_fake_daemon`
+(also asserts every request was a GET), `test_probe_unreachable_host_is_all_false` (refused
+port, under 3 s), `test_probe_old_daemon_without_new_routes_reports_false`,
+`test_probe_unroutable_host_returns_within_budget`, `test_cli_prints_json_and_writes_caps_file`.
+
+Robot probe, 2026-12-09: `reachy-mini.local` resolved to 10.0.0.100, the address the launcher
+uses. `python scripts/probe_robot.py 10.0.0.100` returned `daemon_version` 1.16.0,
+`app_version` null, `has_doa` true, `has_tracking_face` true, `reachable` true. The app version
+is null because no app was running (`current-app-status` returned `null`). Output pasted into
+`docs/versions.md`, section "Robot capabilities probe (2026-12-09)". So Task 4 can use
+`/api/state/doa` on this robot, and the 1.10.0 recorded earlier is out of date.
+
 <!-- end of preflight section -->
 
 ### Lane A: gaze (Tasks 2 to 5)
