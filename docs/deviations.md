@@ -1914,6 +1914,110 @@ Run in the lane-a worktree: `tests/test_robot_link.py` with `test_config.py`, `t
 `test_native_robot_and_profiles.py`, `test_app_sight.py`, `test_probe_robot.py`, `test_companion_ui.py`,
 `test_phase2_companion.py` and `test_r4_checkpoint.py`: 160 passed.
 
+## P35. Face recognition, consent first (2026-12-09)
+
+Step 1 spike: passed, so the task went ahead. Read on 2026-12-09 from the public source of
+pollen-robotics/reachy_mini_conversation_app (GitHub main, fetched into a scratch folder and
+never run): `tools/camera.py` returns `{"b64_im": <base64 JPEG>}`, or `{"error": ...}` when the
+question is empty, the app's camera is disabled or no frame came; the tool keeps
+`needs_response = True` (`tools/core_tools.py:76`). `huggingface_realtime.py`
+`_handle_tool_result` (lines 1085 to 1232) sends a `function_call_output` holding the result
+with `b64_im` swapped for `image_attached: true` (`_sanitize_tool_result_for_model`, line 457),
+then a user message whose only part is `input_image` with a `data:image/jpeg;base64,` URL
+(lines 1165 to 1185), then one `response.create` once the batch's tools are done (1230 to
+1232). A model-made call has `is_idle_tool_call=False` (line 1493), so its result is always
+sent. In the brain that request ends on an image-only user message, so
+`continuation_kind` (`familiar_brain/responses_api.py:71-74`) already calls it `"sight"`, and
+`empty_response_events()` (`responses_api.py:152`) holds no text delta (no speech) and no
+tool call (nothing for the app to run, so no further request). The 2026-11-26 brain.log has a
+real `"decision": "SIGHT"` record, so frames do reach the brain through speech-to-speech.
+Pinned by `test_spike_brain_camera_call_comes_back_as_sight_and_an_empty_answer_is_silent`,
+built on a fake that mirrors those lines.
+
+What changed:
+- New `familiar_brain/faces.py`: `FaceBook(store_path, *, threshold=0.36, models_dir=...)`,
+  `enroll(name, jpeg) -> bool`, `identify(jpeg) -> list[SeenFace]`, `forget_all()`, plus
+  `names()` and `models_present()`. `SeenFace(name: str | None, bearing: str, score: float)`.
+  YuNet (`cv2.FaceDetectorYN`) finds faces, SFace (`cv2.FaceRecognizerSF`) embeds them, cosine
+  match against each enrolled person's embeddings; `name` is set only at or above threshold.
+  Bearing from the face centre: left third `"left"`, middle `"front"`, right third `"right"`,
+  the words the GazeDirector already uses. Enrol keeps the largest face's unit embedding in
+  `data/faces.json` (`data_dir/faces.json`, beside `behavior.json`), never a picture. identify
+  never writes. Frames wider than 640 px are shrunk first. Without OpenCV or the model files
+  the book is inert (enrol False, identify `[]`).
+- New `scripts/fetch_face_models.py`: downloads into `data/models/` (gitignored), pinned to
+  opencv_zoo commit `48b10fa505aeb51fbd127fc60a5c660040e823b7` and checked by SHA-256:
+  `face_detection_yunet_2026may.onnx` (MIT License, Shiqi Yu) and
+  `face_recognition_sface_2021dec.onnx` (Apache License 2.0). The zoo README names the 2026may
+  YuNet export as the default for OpenCV 5.x, and `opencv-python-headless` resolved to 5.1.0.95.
+- `responses_api.py`: `SILENT_LOOK_ARGS = {"question": "silent look: who is at the table"}`,
+  `is_silent_look(req)`, `attached_jpeg(req)`, `without_silent_looks(items)`.
+- `app.py`: on the streamed path, a line that is not ADDRESSED (`kind is None`) gets
+  `call_item("camera", SILENT_LOOK_ARGS)` appended to its preface when `[gaze] enabled`,
+  `[behavior] camera_enabled`, awake and unmuted, the models are on disk, and either an
+  enrolment is waiting or someone is enrolled and `face_check_s` has passed since the last
+  look. A sight continuation whose camera call is a silent look is handled before the gate:
+  the waiting name is enrolled, or `identify` runs and `BrainState.seen_faces` becomes
+  `{name: bearing}` for the enrolled people seen; it is answered with
+  `empty_response_events()` (or an empty JSON response), timing label `LOOK`, nothing logged
+  to the session, nothing sent upstream. A camera error on a silent look gets the same empty
+  answer. `_without_gestures` also drops every silent look (call, result, frame) from the
+  history it sends upstream, so a later addressed turn never shows Gemma that frame.
+  `_preface` takes `known_face`: `seen_faces[speaker_role]` when voice ID named the speaker and
+  the camera is allowed.
+- Routes: `POST /api/faces/enroll {"name"}` answers 202 and arms the next silent look to
+  enrol that name; `DELETE /api/faces` forgets every face; both 409 while `camera_enabled` is
+  false. Enrol also refuses a real player name (as speaker enrolment does), and 503 when
+  `[gaze]` is off or the models are missing.
+- `gaze.py`: on an addressed line `known_face` wins over the mic array's bearing.
+- UI (`index.html`, `companion_plus.js`): "Enrol face" beside the speaker "Enroll (5s)"
+  button, using the same role name box, and a "Forget faces" button under "Clear All
+  Profiles", with a line saying faces stay on the laptop and unknown faces are never stored.
+- `pyproject.toml`: `opencv-python-headless>=5.1`; `uv.lock` refreshed with `uv lock` (lock
+  only, the shared venv untouched; OpenCV was put in it with `uv pip install`).
+- Config: `[gaze] face_check_s = 45.0` (plan), `face_threshold = 0.36` (plan's FaceBook
+  default), `face_models_dir = "data/models"`, in `config/brain.toml` and `Gaze`, same defaults.
+
+Where the plan left it open, or differs:
+- `FaceBook` takes an extra keyword `models_dir` (default `data/models`) so tests and the
+  config can point at the models; the plan's signature is otherwise as given.
+- "Takes the next camera frame": the brain has no camera of its own, so enrolment waits for
+  the next quiet line, whose silent look carries the frame. Hence 202, not 200.
+- `GET /api/faces` (names, pending enrolment, consent and model state) was added so the UI and
+  TJ can check an enrolment took; the plan names only POST and DELETE.
+- `DELETE /api/faces` refuses with 409 while the camera is off, because the plan says both
+  routes do. That means forgetting needs Eyes Open; deleting `data/faces.json` by hand also
+  works. Flagged for TJ: forgetting with the eyes closed may be the better rule.
+- A face's bearing is where it sat in the frame, so it is relative to where the head pointed
+  when the frame was taken. Each look replaces `seen_faces` whole.
+- With an addressed line the daemon's tracker still picks the face itself, so `known_face`
+  only sets which side the director records the head facing, as the DoA bearing did in P34.
+- speech-to-speech strips images from its own history after each reply
+  (`LLM/chat.py` `strip_images`, read in WSL), and its compaction prompt is text only, so the
+  frame does not linger there either.
+- Fixture faces: five NASA portraits (public domain) from Wikimedia Commons, shrunk to 240 px;
+  sources and licence in `tests/fixtures/faces/README.md`. Same person scores 0.73 to 0.77,
+  different people 0.22 or less.
+
+Numbers (laptop CPU, these fixtures): model load on first use 244 ms, `identify` 8.7 ms median.
+
+Tests added, `tests/test_faces.py`: the spike test above, `test_enroll_then_identify_same_person`,
+`test_two_people_are_told_apart` (two faces in one frame, left and right),
+`test_unknown_face_is_not_stored` (name None, store byte-identical, no new file),
+`test_no_face_returns_empty`, `test_forget_all_removes_every_face`,
+`test_routes_refuse_when_camera_disabled`, `test_silent_look_never_reaches_llm` (no look with
+nobody enrolled; enrol through the route; a look's frame enrols and then matches; a camera
+error is silent; no `/responses` request reaches the fake LLM; a later addressed turn sends no
+image or camera call upstream; no image in the session log), and
+`test_known_face_bearing_wins_when_addressed`. The model tests skip with a reason when
+`data/models/` lacks the files.
+
+Run in the lane-a worktree: `tests/test_faces.py` with `test_app_sight.py`,
+`test_app_expression.py`, `test_attention.py`, `test_gaze.py`, `test_config.py`,
+`test_responses_api.py`, `test_state.py`, `test_companion_ui.py`, `test_robot_link.py`,
+`test_replay.py`, `test_phase2_companion.py`, `test_native_robot_and_profiles.py` and
+`test_app_integration.py`: 174 passed.
+
 <!-- end of lane A section -->
 
 ### Lane B: responsiveness (Tasks 6 to 9)

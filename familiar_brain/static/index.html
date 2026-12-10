@@ -329,7 +329,10 @@
             <label class="sr-only" for="speaker-role-input">Character or role name</label>
             <input id="speaker-role-input" class="text-input" type="text" maxlength="40" placeholder="Role (e.g. DM, Brokk)" autocomplete="off">
             <button type="submit" id="btn-enroll-speaker" class="btn btn-brass" data-action="enroll_speaker">Enroll (5s)</button>
+            <button type="button" id="btn-enroll-face" class="btn btn-neutral" data-plus-action="enroll_face"
+                    title="Rocky takes one picture on the next line not said to him. Needs Eyes Open.">Enrol face</button>
           </form>
+          <p class="helper-copy">Faces stay on this laptop. Only a face enrolled here is remembered; anyone else is never stored.</p>
 
           <div id="enrolled-speakers" class="enrolled-list">
             <p class="empty-state">No voice profiles enrolled. Rocky treats all speakers equally.</p>
@@ -338,6 +341,9 @@
           <div class="card-footer-actions">
             <button type="button" id="btn-clear-speakers" class="btn btn-danger-outline btn-wide" data-action="clear_speakers">
               <span>Clear All Profiles</span>
+            </button>
+            <button type="button" id="btn-forget-faces" class="btn btn-danger-outline btn-wide" data-plus-action="forget_faces">
+              <span>Forget faces</span>
             </button>
           </div>
         </section>

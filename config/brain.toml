@@ -69,3 +69,11 @@ home = "front"
 # sound_direction_timeout_s for it; off when data/robot_caps.json says has_doa = false.
 use_sound_direction = true
 sound_direction_timeout_s = 0.15
+# Who is at the table (familiar_brain/faces.py). At most every face_check_s, on a line not
+# said to Rocky, the brain asks for one camera frame of its own, matches it against the
+# faces enrolled on purpose and answers it with nothing: no speech, no LLM. Only while
+# [behavior] camera_enabled (Eyes Open) and someone is enrolled. Unknown faces are never
+# stored. The models come from scripts/fetch_face_models.py.
+face_check_s = 45.0
+face_threshold = 0.36
+face_models_dir = "data/models"

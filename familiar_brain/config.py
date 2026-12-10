@@ -100,10 +100,16 @@ class Gaze(GazeConfig):
     camera_enabled is default on for minimal configs; config/brain.toml sets it true.
     use_sound_direction: glance toward the voice the robot's mic array places
     (robot_link.py), asked once per turn and waited on for at most
-    sound_direction_timeout_s."""
+    sound_direction_timeout_s. face_check_s: at most this often, on a line not said to
+    Rocky, the brain adds a camera call of its own and matches the frame against the
+    enrolled faces (faces.py), only while camera_enabled and someone is enrolled;
+    face_threshold is the match cosine, face_models_dir where the two models live."""
     enabled: bool = False
     use_sound_direction: bool = True
     sound_direction_timeout_s: float = 0.15
+    face_check_s: float = 45.0
+    face_threshold: float = 0.36
+    face_models_dir: str = "data/models"
 
 
 @dataclass(frozen=True)

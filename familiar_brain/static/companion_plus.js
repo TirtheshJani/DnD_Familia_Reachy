@@ -418,6 +418,18 @@
         const res = await api("/api/camera", { method: "POST", body: {} });
         await syncState();
         notify(res.camera_enabled ? "Eyes opened (camera enabled)." : "Eyes closed (camera disabled).", "ok");
+      } else if (action === "enroll_face") {
+        const input = document.getElementById("speaker-role-input");
+        const name = input ? input.value.trim() : "";
+        if (!name) {
+          notify("Type the role name first, then press Enrol face.", "error");
+          return;
+        }
+        await api("/api/faces/enroll", { method: "POST", body: { name } });
+        notify(`Rocky will take one picture of ${name} on the next line not said to him. Face the robot.`, "ok");
+      } else if (action === "forget_faces") {
+        await api("/api/faces", { method: "DELETE" });
+        notify("All enrolled faces forgotten.", "ok");
       } else if (action === "apply_preset") {
         const preset = btn.dataset.preset;
         const res = await api("/api/behavior", { method: "POST", body: { preset } });

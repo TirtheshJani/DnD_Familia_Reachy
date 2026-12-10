@@ -41,6 +41,9 @@ class BrainState:
         # What the brain last told the robot about head tracking. Toggles go out only
         # on a change, so the app's MovementManager is never told the same thing twice.
         self.tracking = False
+        # Enrolled people the last silent look saw, name to where their face sat in the
+        # frame ("left", "front", "right"). Replaced by every look (faces.py).
+        self.seen_faces: dict[str, str] = {}
         # Reply mode, see modes.py. "familiar" is the two-sentence table default.
         self.mode = "familiar"
         self.mode_set_at: float | None = None

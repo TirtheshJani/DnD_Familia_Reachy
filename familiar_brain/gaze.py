@@ -55,12 +55,14 @@ class GazeDirector:
 
     def on_line(self, *, addressed: bool, awake: bool, bearing: str | None = None,
                 known_face: str | None = None) -> list[GazeCommand]:
-        # known_face is accepted for Task 5 (face recognition) and not used yet.
+        # known_face: where the camera last saw the face of whoever voice ID says is
+        # talking (faces.py). On an addressed line it wins over the mic array's bearing.
         now = self.clock()
         if not awake:
             return self._sleep()
         self._asleep = False
         if addressed:
+            bearing = known_face or bearing
             self._engage_until = now + self.cfg.engage_s
             if not self._tracking:
                 return self._track_on(now, facing=bearing)
