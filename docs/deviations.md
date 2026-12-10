@@ -2063,6 +2063,424 @@ Tests added: `test_enroll_refuses_a_frame_with_two_faces`,
 
 Entries P36 to P39.
 
+## P36. Stop re-reading the prompt every turn (2026-12-09)
+
+**What changed.** `persona.render_system_prompt` now puts everything that is the same from
+turn to turn first: persona and manner, campaign and party roster, the fixed rules
+(off limits, secrets, Dungeon Master, roll tool, sight), the behaviour dials and the
+length block for the reply mode. Then comes one marker line, `--- context for this line ---`
+(`persona.CONTEXT_MARKER`), then the retrieved "What you know" block, then the
+"Current speaker" line. Before, the retrieved context led the prompt and the speaker line
+sat in the middle, so no two addressed turns shared a prefix. Nothing per turn stays above
+the marker: the prompt has no time of day, mood or recent lines in it, and the behaviour
+dials, camera state, mode and campaign change only when someone changes them.
+`upstream.Upstream._with_defaults` now sends `"cache_prompt": true` on every llama request
+(streamed and non-streamed). It was not set anywhere before. llama-server already caches
+by default (the 2026-11-26 `llama.log` shows a 50 token prompt eval at task 31 and an
+`n_past` reuse at task 41), so this states the intent rather than switching anything on.
+`app._instructions` changed only its docstring. Signature of `render_system_prompt`
+unchanged.
+
+**Differs from the plan.** (1) When there is no retrieved context and no speaker role, the
+marker is left out, because nothing follows it. Those prompts come out byte for byte as
+before, which keeps the existing "the prompt ends with the length block" checks
+(`test_persona_cannot_override_fixed_blocks`, the e2e mode checks) valid. (2)
+`test_speaker_role_persona_context_preserves_invariants` compared the prompts up to the last
+blank line, which assumed the length block was last. It now checks that familiar and
+thinking prompts differ only in the length block. (3) `test_addressed_turn_carries_what_you_know`
+in `tests/test_app_knowledge.py` asserted context before persona. It now asserts persona,
+then marker, then context. (4) I added a test in `tests/test_upstream.py` for
+`cache_prompt`, a file the plan does not list.
+
+**Evidence and the expected live gain.** In the 2026-11-26 `llama.log` the addressed turns
+evaluated the whole prompt every time: 3,164 tokens in 1,185 ms (task 572), 3,184 tokens in
+840 ms (task 615), 3,108 tokens in 1,049 ms (task 914), 2,995 tokens in 1,037 ms
+(task 1075). With the shipped `config/persona.yaml` the stable part of the system prompt is
+now about 2,420 characters, and two prompts with different context and speaker share their
+first 2,469 characters.
+
+The plan expects this change to bring prompt eval under 800 tokens on the second
+addressed turn (the Task 14 check). It probably will not, on its own. The Gemma 4 chat
+template in the GGUF the laptop runs (`gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf`, read from
+its `tokenizer.chat_template`) writes the system text first and the tool declarations
+after it, inside the same system turn, and the conversation history after that. So the
+retrieved context, now at the end of the instructions, still sits in front of every tool
+declaration and the whole history, and llama re-reads all of it each turn. The brain's
+own tool specs are 2,327 characters of JSON, and the robot app adds its own tools on top.
+The reuse this change wins is the stable instructions: roughly 550 to 650 tokens
+(estimated at about 4 characters a token, not measured) of a
+3,000 to 3,400 token prompt, which is about 0.2 s at the logged prompt-eval rate. To get
+under 800 tokens, move the per-turn tail (everything below the marker) out of
+`instructions` and into the last input item, so the tools and history come before it.
+That changes what `_instructions` returns and how `with_instructions_and_tools` builds the
+request, which is beyond Task 6 as written. Lanes A and C also edit `app.py`, so it is
+left for Task 13 or Task 14 to decide once a live `llama.log` shows the real number.
+
+**Tests added.** `tests/test_persona.py::test_prompt_prefix_is_stable_across_contexts`,
+`tests/test_persona.py::test_prompt_still_contains_context_and_rules`,
+`tests/test_upstream.py::test_requests_ask_llama_to_reuse_its_prompt_cache`. Updated:
+`tests/test_persona.py::test_speaker_role_persona_context_preserves_invariants`,
+`tests/test_app_knowledge.py::test_addressed_turn_carries_what_you_know`.
+
+**Test runs.** The 18 test files that touch the prompt, the upstream or the instructions
+(e2e tiers 1 to 4 included) gave 445 passed and 12 failed. The same 12 fail the same way
+with this change stashed. They need gitignored repo notes and session files
+(`test_t1_f08_*`, `test_t1_f12_*`, `test_t2_f08_*`, `test_t2_f12_4`, `test_t3_01`,
+`test_t3_22`, `test_t4_07`) that this worktree does not have.
+
+## P37. Measure what the table feels (2026-12-09)
+
+**What changed.** `TurnTimer.mark_once(name)` records a mark the first time only, in ms
+since the turn started, and does not restart the running mark, so `generation_ms` keeps
+its meaning. The streaming generator in `app.responses` calls `mark_once("first_token")` at
+the first `response.output_text.delta` frame, so an addressed turn's timing record gains
+`first_token_ms` (brain request to first word). `create_app` now configures the root log
+handler once with `app.LOG_FORMAT` / `app.LOG_DATEFMT`, so every brain log line starts with
+local ISO wall-clock time (`2026-12-10T20:00:02.500 {...}`). It uses `logging.basicConfig`,
+which is a no-op when the root logger already has handlers (pytest), and the old
+`basicConfig(format="%(message)s")` in `main()` is gone, since it ran first and would have
+made the new one a no-op. In `scripts/run_s2s.py` the stream wrapper of
+`patch_responses_request` logs `LLM first text delta after N s` once per brain request, at
+the first non-empty `TextDelta`, so s2s.log has the first word on s2s's own clock. New
+`scripts/latency_report.py <run_dir> [--json]` prints, per addressed turn,
+`speech_end -> final transcript -> brain request -> first token -> response done` and the
+count of "speech during pending response: cancelled" inside the turn, then p50/p90 of
+speech_end to first token.
+
+**Definitions the report uses.** A turn is one VAD turn id in s2s.log (`turn=turn_N`); lines
+without a turn id belong to the turn named last. speech_end is the turn's first "Speech
+soft-ended", the moment the table first went quiet, so every reopen that follows counts
+against the reply. The final transcript is the turn's last "Transcription completed", the
+brain request the first httpx POST to `/v1/responses` after it, response done the first
+"Response done" after that. A turn is addressed when that response went out with
+`input_tokens > 0` (the brain asked llama), or when a timestamped ADDRESSED brain record
+lines up with its brain request within 1 s. The first token comes from, in order: the new
+run_s2s delta line; the brain record's `first_token_ms` (record time minus `total_ms` plus
+`first_token_ms`); for older logs, the first `ResponsesApiModelHandler: N s` line, which
+s2s's baseHandler writes at each LLM chunk it emits (a sentence or a tool call, so somewhat
+later than the first token). Each row says which source it used.
+
+**Differs from the plan.** (1) The plan names only the three s2s lines and the brain JSON.
+The report also reads the httpx POST, "Response done" and handler-chunk lines, because the
+chain needs a brain request and a response done, and the 2026-11-26 brain.log timing
+records have no timestamp, so they cannot be put on the s2s clock at all; for that run the
+report works from s2s.log alone. (2) `familiar_brain/cli.py` (`gate_report`, not in the
+plan's file list) parsed each brain log line as bare JSON and would have silently found no
+latency once lines carry a time prefix. It now parses the JSON after the prefix. (3)
+`tests/fixtures/s2s_turn53.log` is 120 real lines (s2s.log lines 5241 to 5360, 19:05:10.106
+to 19:05:30.772), copied unchanged. No player name from `config/players.txt` appears in it,
+so nothing was scrubbed (the name in Rocky's reply is a character, not on that list). It keeps
+the long dash speech_to_speech itself writes in its "Response done" lines, because the
+parser has to match the real format. `tests/fixtures/brain_turn53.log` is the
+matching brain.log stretch (lines 1893 to 1928); the test passes it in to show untimed
+records are skipped, not misread. (4) The run_s2s first-delta line matches s2s's
+`TextDelta` provider event by class name. A first version matched SDK
+`response.output_text.delta` events, passed a fake-based test, and would never have fired
+live: `ResponsesApiModelHandler._iter_stream_events` yields its own `TextDelta`,
+`ToolCall` objects. Checked against the real speech_to_speech 1.0.0 handler in the WSL
+s2s venv with a local fake brain: one line per stream.
+
+**The "Rocky, are you ready?" turn (turn_53).** The report on the fixture matches the
+plan's expectation: 2 cancellations (19:05:16.018 and 19:05:20.745), speech_end
+19:05:19.386, final transcript +2.664 s, brain request +2.795 s, first token +4.778 s
+(handler chunk), response done +5.592 s. Both cancellations threw away replies to the
+table talk before the question (the brain answered those lines IGNORE), and turn_53 also
+holds one "stale speculative turn" LLM cancel. Measured from the last soft-end, the end of
+the question itself (19:05:21.695), response done is 3.283 s later.
+
+**Before numbers, full 2026-11-26 run** (`data/logs/20261126-185149`, s2s.log only, first
+token from the handler-chunk line): 10 addressed turns, speech_end to first token
+p50 3.306 s, p90 8.332 s; speech_end to response done p50 4.218 s, p90 8.444 s;
+11 cancellations inside those 10 turns. brain.log holds 16 ADDRESSED records; the other 6
+never reached a "Response done" with input tokens, and their records carry no timestamp,
+so the report cannot place them. Lane rule: these numbers are recorded here, not in the
+before-and-after table, which Task 13 fills.
+
+**Tests added.** `tests/test_timing.py::test_first_token_recorded_once`,
+`tests/test_latency_report.py::test_latency_report_on_fixture`,
+`tests/test_latency_report.py::test_latency_report_prefers_timestamped_brain_and_delta_lines`,
+`tests/test_latency_report.py::test_brain_log_format_round_trips`,
+`tests/test_app_integration.py::test_addressed_turn_records_first_token_ms`,
+`tests/test_app_integration.py::test_create_app_timestamps_the_brain_log`,
+`tests/test_run_s2s.py::test_first_text_delta_is_logged_once_per_stream`,
+`tests/test_cli_label_report.py::test_gate_report_reads_timestamped_brain_log`.
+
+**Test runs.** The new tests plus the existing files for the changed modules (`test_timing`,
+`test_latency_report`, `test_run_s2s`, `test_cli_label_report`, `test_app_integration`,
+`test_app_expression`, `test_app_knowledge`, `test_app_learning`, `test_app_sight`,
+`test_companion_ui`): 114 passed, 3 skipped (the WSL-only s2s package tests).
+
+## P38. Table talk no longer cancels Rocky's reply (2026-12-09)
+
+**Hook points (Step 1),** read in the installed speech_to_speech 1.0.0
+(`~/.venvs/s2s/lib/python3.12/site-packages/speech_to_speech/` in WSL):
+
+- `VAD/vad_handler.py:247` `VADHandler._should_reopen_current_turn`, already wrapped by
+  `patch_vad_handler` (`scripts/run_s2s.py:92-151`). It decides reopen for
+  `_begin_pending_reopen_if_needed` (:272), `_ensure_turn_for_speech_start` (:334) and the
+  shorter continuation threshold in `_active_speech_min_ms` (:241). A reopen makes the
+  answered revision stale, which is the "LLM generation cancelled (stale speculative turn)"
+  line.
+- `VAD/vad_handler.py:657-665` puts `SpeechStartedEvent(...)` on the unit's
+  `text_output_queue` with `interrupt_response` left at its default, True
+  (`pipeline/events.py:36-42`, `Field(default=True, exclude=True)`, so it never reaches the
+  wire). s2s itself already sends `interrupt_response=False` for a late start (:806-815).
+- `api/openai_realtime/websocket_router.py:866-871` reads `in_response` and
+  `response_pending`, :880-884 computes `interrupt_enabled = text_msg.interrupt_response and
+  ...`, and :889-905 cancels, flushes and logs "speech during %s: cancelled, queue flushed"
+  (:901-905). The loop is a closure inside `create_app` (:498), so the only way in without
+  editing s2s is the event's `interrupt_response` field. `handlers/audio.py:165-171`
+  (`on_speech_started`) honours the same field before it cancels an active response.
+- The first text delta lives only in the local loop of
+  `LLM/base_openai_compatible_language_model.py:626-668` (`_consume_streaming`); the handler
+  keeps no per-turn state that the VAD or the router could read. So the plan's fallback
+  applies: the reply start is recorded in the existing `LMOutputProcessor` patch, keyed by
+  the response key, at the first `TTSInput` (`LLM/lm_output_processor.py:205-223`, only for
+  non-empty text in a response that wants audio). Text reaches it after the reopen grace
+  (`_flush` waits in `_turn_output_allowed`, :496-499) and, with `stream_batch_sentences=3`
+  (:173), usually as one chunk when a two-sentence reply has finished generating.
+- Live transcripts: `STT/transcription_notifier.py:42-92` puts `PartialTranscriptionEvent`
+  and `TranscriptionCompletedEvent` on the same `text_output_queue`.
+
+**What changed.** `scripts/run_s2s.py` has `patch_reply_protection(vad_cls, router_mod) ->
+bool`, applied in `apply_s2s_patches()` right after `patch_vad_handler`, with
+`speech_to_speech.api.openai_realtime.websocket_router` as `router_mod` (it supplies the
+event classes the router checks, so the file still imports nothing from s2s at load time).
+Per pipeline unit, a `_ReplyGuard` sits in front of `put` on the unit's `text_output_queue`,
+which the VAD, the transcription notifier, the LM output processor and the router all share.
+
+- `patch_lm_output_processor` now tells the guard when a response yields its first
+  `TTSInput`; that response's turn is protected from then on. Tool-only and empty
+  responses never yield one, so they are never protected.
+- While a reply is protected, `_should_reopen_current_turn` returns False for its turn, so
+  table talk starts a new turn instead of making the answer stale. Other turns reopen
+  exactly as before.
+- A `SpeechStartedEvent` put while a reply is protected goes out with
+  `interrupt_response=False`, so neither the router (:880-905) nor `on_speech_started`
+  cancels. The guard holds on to it.
+- Barge-in sends the held start again with `interrupt_response` True, the same turn,
+  revision and `audio_start_ms`, and `reopened=True` so the realtime service reuses that
+  input item. It fires when the live transcript of the held turn (partial or completed)
+  names the persona (whole word, any case, as the gate matches), or, checked after every VAD
+  chunk, when the reply has been speaking `FAMILIAR_BARGE_IN_AFTER_S` (default 1.0) and the
+  current speech has `FAMILIAR_BARGE_IN_MIN_MS` (default 700) of active audio
+  (`_current_active_speech_duration_ms`). It fires once, and the reply is not protected
+  after it.
+- Protection ends when a non-empty transcript completes for another turn (that line gets
+  its own response, which is not protected), when a newer reply starts, at barge-in, and
+  in `on_session_end` (a new session numbers its turns from `turn_1` again).
+- Names come from the persona file `config/brain.toml` names (`[paths] persona`), name plus
+  aliases, the same list the gate uses. The thresholds come from a new `[barge_in]`
+  section (`after_s = 1.0`, `min_ms = 700`, `familiar_brain.config.BargeIn`), and the two
+  environment variables the plan names override it for one launch. If either file cannot be
+  read, s2s still starts: default thresholds, no names, and a warning.
+- `scripts/start_all.sh`: `--smart_turn_max_wait_ms 800` (was 1200);
+  `--unanswered_reopen_ms 1500` unchanged.
+
+**Differs from the plan.** (1) Reply start is the plan's fallback (Step 1, above), not the
+first text delta. It comes later: after the reopen grace, and with three-sentence batching
+usually when the whole reply has been generated, so table talk while llama is still
+writing the reply can still cancel it. (2) `familiar_brain/responses_api.py` is unchanged.
+The `TTSInput` the LM output processor already sees is the marker: it exists only for
+spoken text, never for the brain's `idle_do_nothing` or empty responses. (3) The plan
+does not say when protection ends; the rules above are mine. A known gap follows from
+them: once the table finishes a new line during the reply, the next speech start can
+cancel the rest of the reply again. (4) The two thresholds live in `config/brain.toml` as
+well as the environment, per the Global Constraints. (5) Extra tests beyond the plan's
+four: protection ending, the persona names, `brain.toml` thresholds, the `[barge_in]`
+config section, and the `start_all.sh` grace.
+
+**What this does and does not reach, measured on the 2026-11-26 run.** In
+`data/logs/20261126-185149/s2s.log`, 0 of the 1,045 "speech during pending response", 1
+"speech during response" and 476 "stale speculative turn" cancellations fell between a
+spoken reply's `ASSISTANT:` text and its "Response done". The only "speech during response"
+(19:13:57.479) cut an empty response. All of them came before a reply had any text, which
+the plan's rule leaves alone on purpose: the brain decides IGNORE or ADDRESSED and only a
+reply's text marks it as worth protecting. So on that night's traffic this patch would
+have saved no logged cancellation. The shorter grace touches more: 1,203 segments ended
+"Smart Turn: incomplete" and each waited 1200 ms, now 800 ms.
+
+**The client must not hear a held start (review fix).** `interrupt_response` never reaches
+the wire, and `handlers/audio.py:165-213` (`AudioHandler.on_speech_started`) answers every
+`SpeechStartedEvent` with `input_audio_buffer.speech_started`. The `--native-robot` client
+used on 2026-11-26 (`stack.log:7`) treats that as a barge-in:
+`reachy_familiar/audio_bridge.py:478-500` clears the robot's audio buffer, sets
+`_barge_in_muted` and drops every output audio delta until the next `response.created`. So
+the first version still let table talk silence Rocky on the robot, while s2s kept
+generating a reply nobody heard and the latency report showed no cancellation. Now
+`_ReplyGuard.put` marks a held start (`_familiar_held`, a private attribute, so it is not
+serialised), and the new `patch_held_speech_start(audio_handler_cls) -> bool`, applied in
+`apply_s2s_patches()` before any `RealtimeService` exists (the service binds
+`self.audio.on_speech_started` in its constructor, `service.py:321`), wraps
+`AudioHandler.on_speech_started`: it still starts or reuses the input item, and for a
+marked start drops only the `input_audio_buffer.speech_started` event. The barge-in start
+is not marked, so a real interruption still mutes the client, and with the held start kept
+off the wire it is the only `speech_started` the client gets for that speech. s2s's own
+`interrupt_response=False` starts (:806-815) are not marked and still go out. This is a
+second patch function beside `patch_reply_protection`, whose plan signature stays as it
+is. No client and nothing on the robot changed. Checked against the real s2s in WSL: a
+marked start through a real `RealtimeService.dispatch_pipeline_event` produced no server
+event and set the speculative turn; the reopened barge-in start then produced
+`input_audio_buffer.speech_started`.
+
+**Other review points.** (a) Barge-in on a name first seen in a completed transcript does
+not lose the addressed line. In the installed 1.0.0, `TranscriptionNotifier.process` only
+puts `TranscriptionCompletedEvent` on `text_output_queue` and yields nothing
+(`STT/transcription_notifier.py:80-105`); the LLM request is queued by the realtime service
+when the router dispatches that event (`service.py:633-684`). The guard puts the barge-in
+start ahead of the completed event on the same queue, so the router's cancel, which flushes
+`text_prompt_queue` and bumps `cancel_scope`, runs first; its flush of `text_output_queue`
+keeps the completed event (`_keep_user_text_event`) and puts it back at the front, and the
+line's request is then queued under the new generation. A test pins the queue order.
+(b) `persona_names` now imports `familiar_brain.persona` (which needs PyYAML) inside its
+`try`, so a missing module falls back to "no names" with a warning instead of stopping s2s.
+`_barge_in_thresholds` imports only `familiar_brain.config`, which is standard library only
+and in the same package as the unconditional `familiar_brain.stack_health` import, so it is
+left as it was. (c) Protection still lasts until another turn's line completes, a newer
+reply starts, barge-in, or the session ends; the end of playback is only known inside the
+router. With the held start now kept off the wire, speech after the reply has ended no
+longer sends the client a duplicate `speech_started`. (d) The "completed crosstalk line
+ends protection" rule stays: while a reply is protected every speech start goes out with
+`interrupt_response=False`, which would also stop the router from cancelling the pending
+responses of ignored table lines, the normal stitching the plan says must not change. The
+cost, a shorter protected window at a noisy table, is the known gap under "Differs from the
+plan" (3).
+
+**Checked against the real speech_to_speech 1.0.0** in the WSL s2s venv, no models loaded:
+`apply_s2s_patches()` patched the real `VADHandler`. A real `LMOutputProcessor` turned a
+text chunk into a `TTSInput` and started protection. Reopen of the answered turn was
+then refused, a real `SpeechStartedEvent` for the crosstalk went out with
+`interrupt_response=False` (its wire form has no such field), and a real
+`PartialTranscriptionEvent` "Rocky stop" produced a second `SpeechStartedEvent`
+(`interrupt_response=True`, `reopened=True`, same turn). The router and service paths that
+read the flag were read, not run.
+
+**Tests added.** `tests/test_run_s2s.py`: `test_crosstalk_does_not_cancel_started_reply`,
+`test_named_interruption_still_cancels`, `test_long_interruption_cancels_after_grace`,
+`test_ignored_turn_reopen_unchanged`, `test_protection_ends_when_the_table_finishes_a_new_line`,
+`test_persona_names_come_from_the_persona_brain_toml_names`,
+`test_barge_in_thresholds_come_from_brain_toml`; from the review fix,
+`test_held_start_sends_no_speech_started_to_the_client`,
+`test_name_in_completed_line_barges_before_the_line`,
+`test_persona_names_survive_an_unimportable_persona_module` and the WSL-only
+`test_real_held_start_sends_no_speech_started_to_the_client`. `tests/test_config.py`:
+`test_barge_in_section_is_optional_with_defaults`, `test_barge_in_section_loads_when_present`.
+`tests/test_start_all_vad_args.py`: `test_start_all_reply_grace_after_an_incomplete_turn`
+(skipped on Windows; run in WSL, failed on the old `start_all.sh`, passes now).
+
+**Test runs.** All new tests failed first for the missing feature. On Windows,
+`test_run_s2s`, `test_config`, `test_start_all_vad_args`, the brain test files that read
+`brain.toml` (`test_app_*`, `test_companion_ui`, `test_learning`,
+`test_native_robot_and_profiles`, `test_r4_checkpoint`, `test_replay`, `test_speaker_id`,
+`test_upstream`), `test_latency_report` and e2e tiers 1 and 2: 394 passed, 5 skipped and
+9 failed. Those 9 (`test_t1_f08_*`, `test_t1_f12_*`, `test_t2_f08_*`, `test_t2_f12_4`) fail
+the same way with this change stashed, because they need gitignored notes and session files
+this worktree does not have. In WSL with the s2s interpreter (pytest borrowed from the
+brain venv), `tests/test_run_s2s.py` gave 20 passed, which includes the three real-s2s tests
+that are skipped on Windows. `tests/test_start_all_vad_args.py` with the brain venv: 2 passed.
+After the review fix: the held-start and persona tests failed first (missing
+`patch_held_speech_start`; `ModuleNotFoundError` escaping `persona_names`); the queue-order
+test passed at once, as it pins existing behaviour. Then on Windows `test_run_s2s`,
+`test_start_all_vad_args` and `test_config`: 27 passed, 6 skipped; in WSL with the s2s
+interpreter, `tests/test_run_s2s.py`: 24 passed, including the four real-s2s tests.
+
+## P39. Show Rocky heard you, at once (2026-12-09)
+
+`Choreographer.for_addressed` now gives every addressed turn one gesture unless the gesture
+gap (or a zero expressiveness) blocks it: the rule mood or the mood call's answer when there
+is one with a gesture, otherwise the new `ack` mood (`motion.ACK_MOOD`). A rule or call answer
+of `attentive` (a roll, a plain request) counts as no mood and gets the ack. The ack is an
+ordinary gesture: it goes through `_gated`, so it spends `min_gesture_gap_s` (6 s in
+`brain.toml`) like any other and blocks a table reaction inside that gap. No new `brain.toml`
+tunable: the ack lives in the persona, as every other gesture does.
+
+**Which emotion.** The app's `play_emotion` tool (`reachy_mini_conversation_app`,
+`tools/play_emotion.py` on GitHub main, read 2026-12-10) loads
+`pollen-robotics/reachy-mini-emotions-library` and resolves an argument as an exact move name
+from its allowed set first, then as an intent (`attentive` resolves to `attentive1`, then
+`attentive2`; `yes_understanding` to `understanding2`), else a random curated move. Durations
+read from the Hub dataset, last value of each move's `time` array, read only:
+
+| move | s | what the dataset says it is |
+|---|---|---|
+| inquiring1 | 2.14 | asks for more detail |
+| success1 | 2.26 | task done |
+| surprised1 | 2.48 | surprise |
+| inquiring2 | 2.58 | lighter questioning |
+| understanding2 | 2.62 | a nod: understood and agree |
+| inquiring3 | 2.92 | asks a question |
+| yes1 | 3.40 | a long affirmative nod |
+| understanding1 | 3.94 | a nod: understood |
+| attentive1 | 4.28 | listening, keep talking |
+| attentive2 | 6.46 | listening while someone talks |
+
+`ack` maps to `play_emotion:yes_understanding`, which the app plays as `understanding2`, a
+2.62 s nod. Differs from the plan's wording:
+the shortest move named attentive is `attentive1` at 4.28 s, the move that ran over every
+reply until TJ asked what the constant emotes were (the docstring of the old
+`test_a_plain_reply_plays_no_emotion_over_speech_and_spends_no_gap`), and the plan itself
+asks for a nod. `inquiring1` is shorter but is not in the app's allowed move set, so the app
+would play a random move, and it means "tell me more". The intent is sent rather than the
+move id because the shipped persona uses intents only
+(`test_shipped_example_persona_is_rocky_with_intent_gestures`, which now also allows
+`yes_understanding`). The same resolution, with `yes_understanding` mapped to
+`understanding2` and `understanding2` in the allowed set, is in the app's v1.0.1 tag, the
+oldest release that test names. The robot's own `reachy_familiar` app does not know the
+intent and would play `attentive1` for it.
+
+**Persona.** `config/persona.example.yaml` and this worktree's gitignored
+`config/persona.yaml` gain the `ack` line. TJ's live `config/persona.yaml` was not edited.
+With no `ack` line the code falls back to the persona's `attentive` gesture (the plan says
+`play_emotion:attentive`; TJ's live persona maps `attentive` to exactly that, so it nods with
+`attentive1` until this line is added under `gestures:`):
+
+```
+  ack: play_emotion:yes_understanding
+```
+
+**Gaze.** The plan says the `("track", True)` from Task 3 goes out on the same turn. Task 3
+is in lane A, so only the gesture side is tested here. With today's attention,
+`test_a_plain_addressed_reply_makes_no_mood_call_and_nods` shows the first addressed turn
+carrying the tracking-on toggle and the nod together, ahead of the reply text.
+
+**Tests added** in `tests/test_motion.py`: `test_plain_addressed_line_gets_ack`,
+`test_mood_rule_still_wins_over_ack`, `test_ack_respects_gesture_gap`, and one beyond the
+plan, `test_ack_falls_back_to_attentive_without_mapping`. The first, third and fourth failed
+first (no gesture); `test_mood_rule_still_wins_over_ack` passed at once, since it pins
+existing behaviour. Tests that pinned the old "a plain reply plays nothing" policy, changed
+to expect the nod: in `tests/test_motion.py`
+`test_a_plain_reply_plays_no_emotion_when_the_call_fails_or_answers_nonsense` (now
+`test_a_plain_reply_nods_when_the_call_fails_or_answers_nonsense`),
+`test_a_plain_reply_plays_no_emotion_over_speech_and_spends_no_gap` (now
+`test_a_plain_reply_nods_once_per_gesture_gap`),
+`test_a_greeting_plays_welcoming_and_a_plain_reply_still_plays_nothing` (now
+`..._and_a_plain_reply_nods`), and one assertion each in
+`test_addressed_rule_hit_wins_and_skips_the_mood_call` and
+`test_a_rule_mood_with_no_gesture_is_left_to_the_call`; in `tests/test_app_expression.py`
+`test_a_plain_addressed_reply_makes_no_mood_call_and_plays_no_emotion` (now `..._and_nods`)
+and `test_a_greeting_to_rocky_waves_but_a_request_after_hey_does_not` (now
+`..._only_nods`); in `tests/test_app_integration.py` the first assertion of
+`test_a_revised_line_carries_the_preface_its_superseded_version_took`; in
+`tests/test_persona.py` the intent set of
+`test_shipped_example_persona_is_rocky_with_intent_gestures` gains `yes_understanding`.
+
+**Replay** of the full 2026-11-26 session with this worktree's `config/persona.yaml` (with
+the ack line): 17 gestures, 5.97 per hour (was 12, 4.21), mood counts ack 5, alarmed 5,
+amused 5, sad 1, cheer 1, `max_gestures_in_any_60s` 3 (was 2). Five of the ten replayed
+addressed lines nod; with both gaps set to 0 all ten do, so the other five fell inside the
+6 s gesture gap.
+
+**Test runs.** New tests failed first as above. Full suite on Windows with the change:
+16 failed, 863 passed, 14 skipped, 2 deselected; one failure was
+`test_shipped_example_persona_is_rocky_with_intent_gestures` on a first pick of the move id
+`understanding2`, fixed by switching to the intent. The other 15 (`test_r3_nephria.py`
+three, e2e tiers 1 to 4 twelve) fail the same way with this change stashed: they need
+gitignored notes and session files this worktree does not have (see P38). Final run of
+`test_motion`, `test_persona`, `test_app_expression`, `test_app_integration`,
+`test_replay`, `test_behavior`, `test_llm`, `test_responses_api`, `test_companion_ui`,
+`test_native_robot_and_profiles`, `test_speaker_id`, `test_upstream`,
+`test_wake_and_reachy_app`, `test_r4_checkpoint`: 233 passed.
+
 <!-- end of lane B section -->
 
 ### Lane C: expression and voice (Tasks 10 to 12)

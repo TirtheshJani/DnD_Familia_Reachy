@@ -25,6 +25,15 @@ def test_passthrough_text_stream(fake):
     assert fake.requests[-1]["body"]["id_slot"] == 0
 
 
+def test_requests_ask_llama_to_reuse_its_prompt_cache(fake):
+    """The system prompt now starts with a stable prefix; cache_prompt asks llama-server
+    to keep it evaluated between turns rather than relying on the server's default."""
+    up = Upstream(base_url=fake.base_url, generate_slot=0, brain_tool_names=set())
+    list(up.stream({"input": [{"role": "user", "content": "hi"}], "stream": True}))
+    assert fake.requests[-1]["body"]["cache_prompt"] is True
+    up.complete({"input": [{"role": "user", "content": "hi"}]})
+    assert fake.requests[-1]["body"]["cache_prompt"] is True
+
 def test_brain_tool_is_executed_and_round_tripped(fake):
     tools.register(roll_tool)
     call = {"id": "fc1", "type": "function_call", "call_id": "c1", "name": "roll",

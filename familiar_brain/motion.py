@@ -151,6 +151,11 @@ ADDRESSED_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 DEFAULT_ADDRESSED_MOOD = "attentive"
 
+# What an addressed turn with no other mood plays: a short nod the moment the line lands,
+# so the table sees Rocky heard before the words arrive (plan 2026-12-09, Task 9). A
+# persona with no ack gesture nods with its attentive one.
+ACK_MOOD = "ack"
+
 
 def table_mood(text: str) -> str | None:
     text = " ".join(text.split()[-TABLE_TAIL_WORDS:])
@@ -254,7 +259,7 @@ class Choreographer:
         return [item]
 
     def for_addressed(self, text: str, now: float) -> list[dict]:
-        """The gesture for a reply whose line carries a mood, or nothing."""
+        """The gesture for a reply: its line's mood, else the ack nod; nothing inside the gap."""
         gaps = self._effective_gaps()
         if gaps is None:
             return []
@@ -266,11 +271,11 @@ class Choreographer:
             try:
                 mood = self.mood_classifier(text)
             except Exception as e:  # a dead classify slot must not cost the reply
-                log.warning("mood classifier failed (%s); no gesture", type(e).__name__)
+                log.warning("mood classifier failed (%s); ack instead", type(e).__name__)
                 mood = None
             log.info("mood call answered %r", mood)
         if mood == DEFAULT_ADDRESSED_MOOD or mood not in self.persona.gestures:
-            return []
+            mood = ACK_MOOD if ACK_MOOD in self.persona.gestures else DEFAULT_ADDRESSED_MOOD
         return self._gated(mood, now)
 
     def for_table(self, text: str, now: float, *, ambient: bool = False) -> list[dict]:

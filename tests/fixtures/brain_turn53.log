@@ -1,0 +1,36 @@
+127.0.0.1 - - [26/Nov/2026 19:05:13] "GET /api/state HTTP/1.1" 200 -
+revision of the previous utterance: preface state put back
+{"gate_ms": 0.5, "preface_ms": 1.3, "total_ms": 18.5, "decision": "IGNORE", "spoke": false}
+127.0.0.1 - - [26/Nov/2026 19:05:14] "POST /v1/responses HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:14] "POST /api/robot/heartbeat HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:14] "GET /api/state HTTP/1.1" 200 -
+revision of the previous utterance: preface state put back
+{"gate_ms": 0.4, "preface_ms": 3.6, "total_ms": 18.9, "decision": "IGNORE", "spoke": false}
+127.0.0.1 - - [26/Nov/2026 19:05:14] "POST /v1/responses HTTP/1.1" 200 -
+{"total_ms": 0.0, "decision": "ECHO", "spoke": false}
+127.0.0.1 - - [26/Nov/2026 19:05:14] "POST /v1/responses HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:15] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:15] "GET /api/state HTTP/1.1" 200 -
+live indexed 1 chunk(s) of 20261126-185453-dfb45e.jsonl
+127.0.0.1 - - [26/Nov/2026 19:05:16] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:17] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:17] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:17] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:18] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:19] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:19] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:19] "POST /api/robot/heartbeat HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:19] "GET /api/state HTTP/1.1" 200 -
+{"gate_ms": 0.2, "preface_ms": 0.4, "total_ms": 23.1, "decision": "IGNORE", "spoke": false}
+127.0.0.1 - - [26/Nov/2026 19:05:20] "POST /v1/responses HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:20] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:21] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:21] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:21] "GET /api/state HTTP/1.1" 200 -
+revision of the previous utterance: preface state put back
+127.0.0.1 - - [26/Nov/2026 19:05:22] "POST /v1/responses HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:22] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:23] "GET /api/state HTTP/1.1" 200 -
+127.0.0.1 - - [26/Nov/2026 19:05:23] "GET /api/state HTTP/1.1" 200 -
+{"gate_ms": 0.6, "preface_ms": 1.1, "retrieval_ms": 93.9, "generation_ms": 1989.8, "total_ms": 2085.4, "decision": "ADDRESSED", "spoke": true}
+127.0.0.1 - - [26/Nov/2026 19:05:24] "GET /api/state HTTP/1.1" 200 -

@@ -54,8 +54,11 @@ class Upstream:
         reasoning item and then answers in prose rather than emitting the function_call,
         so the dice never actually roll and the turn misses the latency ceiling. A
         caller that sets reasoning itself, via --responses_api_reasoning_effort, wins.
+
+        cache_prompt keeps the slot's evaluated prompt for the next request, so the stable
+        head of the system prompt (persona.render_system_prompt) is not re-read each turn.
         """
-        out = {**body, "stream": stream, "id_slot": self.generate_slot}
+        out = {**body, "stream": stream, "id_slot": self.generate_slot, "cache_prompt": True}
         if self.reasoning_effort is not None:
             out.setdefault("reasoning", {"effort": self.reasoning_effort})
         return out

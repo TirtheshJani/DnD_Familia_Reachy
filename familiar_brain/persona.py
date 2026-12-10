@@ -69,6 +69,10 @@ LENGTH_BLOCKS = {
 }
 
 
+# Everything above this line in the system prompt is identical from turn to turn.
+CONTEXT_MARKER = "--- context for this line ---"
+
+
 def render_system_prompt(
     p: Persona,
     context: str = "",
@@ -78,11 +82,15 @@ def render_system_prompt(
     camera_enabled: bool = True,
     campaign_profile: object | None = None,
 ) -> str:
-    """`context` is the retrieved "What you know" block, or "" on a turn with nothing
-    retrieved. It goes first, before the persona, so the model reads the facts it has
-    been handed before it is told how to speak.
+    """Everything that stays the same from turn to turn comes first (persona, fixed rules,
+    campaign, behaviour dials, length block), then CONTEXT_MARKER, then what changes per
+    turn: `context`, the retrieved "What you know" block, and the speaker line. llama-server
+    reuses its cache only for the prefix that matches the previous request; with the
+    context first, every addressed turn on 2026-11-26 re-read 3,000 to 3,400 tokens.
+    With no context and no speaker there is nothing per turn, so the marker is left out.
 
-    `mode` selects the length block; an unknown mode falls back to "familiar"."""
+    `context` is "" on a turn with nothing retrieved. `mode` selects the length block; an
+    unknown mode falls back to "familiar"."""
     is_nephria = campaign_profile is None or bool(getattr(campaign_profile, "is_nephria", True))
     roster = tuple(getattr(campaign_profile, "roster", ()) or ()) if campaign_profile is not None else ()
     party_line = f"\nCurrent party & roles at the table: {', '.join(roster)}." if roster else ""
@@ -181,7 +189,10 @@ def render_system_prompt(
     length_block = LENGTH_BLOCKS.get(mode, LENGTH_BLOCKS["familiar"])
     prompt = "\n\n".join([
         persona_block,
-        off_limits_block + secrets_block + dm_block + tool_block + sight_block + behavior_block + speaker_block,
+        off_limits_block + secrets_block + dm_block + tool_block + sight_block + behavior_block,
         length_block,
     ])
-    return f"{context}\n\n{prompt}" if context else prompt
+    per_turn = [part for part in (context.strip(), speaker_block.strip()) if part]
+    if not per_turn:
+        return prompt
+    return "\n\n".join([prompt, CONTEXT_MARKER, *per_turn])

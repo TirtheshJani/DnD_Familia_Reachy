@@ -108,3 +108,17 @@ def test_gaze_section_loads_and_defaults_off_when_absent(tmp_path):
     assert shipped.enabled is True
     assert (shipped.engage_s, shipped.max_lock_s, shipped.look_away_s, shipped.speaker_glance_s,
             shipped.min_hold_s, shipped.idle_shift_s, shipped.home) == (8.0, 6.0, 2.0, 4.0, 3.0, 20.0, "front")
+
+
+def test_barge_in_section_is_optional_with_defaults(tmp_path):
+    p = tmp_path / "brain.toml"
+    p.write_text(MINIMAL)
+    cfg = load_config(p)
+    assert cfg.barge_in.after_s == 1.0 and cfg.barge_in.min_ms == 700
+
+
+def test_barge_in_section_loads_when_present(tmp_path):
+    p = tmp_path / "brain.toml"
+    p.write_text(MINIMAL + '\n[barge_in]\nafter_s = 1.5\nmin_ms = 900\n')
+    cfg = load_config(p)
+    assert cfg.barge_in.after_s == 1.5 and cfg.barge_in.min_ms == 900

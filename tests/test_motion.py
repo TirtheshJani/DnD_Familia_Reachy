@@ -104,22 +104,24 @@ def test_choreographer_asks_the_classifier_when_no_rule_matches_and_rate_limits(
     assert len(c.for_addressed("Rocky, again", now["t"])) == 1       # gap elapsed
 
 
-def test_a_plain_reply_plays_no_emotion_when_the_call_fails_or_answers_nonsense(tmp_path: Path):
+def test_a_plain_reply_nods_when_the_call_fails_or_answers_nonsense(tmp_path: Path):
     c = Choreographer(persona(tmp_path), min_gap_s=0.0, reaction_gap_s=0.0, clock=lambda: 0.0,
                       mood_classifier=lambda t: (_ for _ in ()).throw(RuntimeError("down")))
-    assert c.for_addressed("Rocky, and the docks?", 0.0) == []
+    assert emotions(c.for_addressed("Rocky, and the docks?", 0.0)) == ["attentive"]
     assert json.loads(c.for_addressed("Rocky, what do you think", 0.0)[0]["arguments"]) == {"emotion": "thinking"}
     c2 = Choreographer(persona(tmp_path), min_gap_s=0.0, reaction_gap_s=0.0, clock=lambda: 0.0,
                        mood_classifier=lambda t: "banana")
-    assert c2.for_addressed("Rocky, and the docks?", 0.0) == []
+    assert emotions(c2.for_addressed("Rocky, and the docks?", 0.0)) == ["attentive"]
 
 
-def test_a_plain_reply_plays_no_emotion_over_speech_and_spends_no_gap(tmp_path: Path):
-    """attentive1 ran 4.28 s over the start of every reply; live, TJ asked what the
-    constant emotes were."""
+def test_a_plain_reply_nods_once_per_gesture_gap(tmp_path: Path):
+    """attentive1 ran 4.28 s over the start of every reply and TJ asked what the constant
+    emotes were; plan 2026-12-09 Task 9 brings back a nod on addressed turns, so the gap
+    is what keeps a rapid exchange from piling them up."""
     c = Choreographer(persona(tmp_path), min_gap_s=6.0, reaction_gap_s=0.0, clock=lambda: 0.0)
-    assert c.for_addressed("Rocky, and the docks?", 0.0) == [] and c.for_addressed("Rocky, roll me a d20", 1.0) == []
-    assert json.loads(c.for_addressed("Rocky, that is hilarious", 2.0)[0]["arguments"]) == {"emotion": "happy"}
+    assert emotions(c.for_addressed("Rocky, and the docks?", 0.0)) == ["attentive"]
+    assert c.for_addressed("Rocky, roll me a d20", 1.0) == [] and c.for_addressed("Rocky, that is hilarious", 2.0) == []
+    assert json.loads(c.for_addressed("Rocky, that is hilarious", 6.0)[0]["arguments"]) == {"emotion": "happy"}
 
 
 def test_addressed_rule_hit_wins_and_skips_the_mood_call(tmp_path: Path):
@@ -139,13 +141,13 @@ def test_addressed_rule_hit_wins_and_skips_the_mood_call(tmp_path: Path):
     assert emotion("Rocky, that is hilarious") == ["happy"]
     assert asked == []
     assert emotion("Rocky, poor Tomas is dead") == ["sad"]           # no rule: the call decides
-    assert emotion("Rocky, roll me a d20.") == []                    # the roll rule wins too: no emotion
+    assert emotion("Rocky, roll me a d20.") == ["attentive"]         # the roll rule wins too: the ack nod
     assert asked == ["Rocky, poor Tomas is dead"]
 
 
 def test_a_rule_mood_with_no_gesture_is_left_to_the_call(tmp_path: Path):
     c = Choreographer(persona(tmp_path), min_gap_s=0.0, reaction_gap_s=0.0, clock=lambda: 0.0)
-    assert c.for_addressed("good boy Rocky", 0.0) == []   # rules say proud; this persona has no proud gesture
+    assert emotions(c.for_addressed("good boy Rocky", 0.0)) == ["attentive"]  # no proud gesture here: the ack nod
     c2 = Choreographer(persona(tmp_path), min_gap_s=0.0, reaction_gap_s=0.0, clock=lambda: 0.0,
                        mood_classifier=lambda t: "amused")
     items = c2.for_addressed("good boy Rocky", 0.0)  # a rule mood with no gesture leaves it to the call
@@ -276,12 +278,12 @@ def test_addressed_rules_greet_and_see_off_but_only_a_line_that_is_all_greeting(
         assert addressed_mood(line) != "awake", line
 
 
-def test_a_greeting_plays_welcoming_and_a_plain_reply_still_plays_nothing(tmp_path: Path):
+def test_a_greeting_plays_welcoming_and_a_plain_reply_nods(tmp_path: Path):
     c = Choreographer(persona(tmp_path), min_gap_s=0.0, reaction_gap_s=0.0, clock=lambda: 0.0)
     assert [json.loads(i["arguments"]) for i in c.for_addressed("Hi Rocky!", 0.0)] == [{"emotion": "welcoming"}]
     assert [json.loads(i["arguments"]) for i in c.for_addressed("Goodnight, Rocky", 1.0)] == [{"emotion": "welcoming"}]
     for line in ("Rocky, and the docks?", "Hey Rocky, roll me a d20", "Rocky, who is the mayor?"):
-        assert c.for_addressed(line, 2.0) == [], line
+        assert emotions(c.for_addressed(line, 2.0)) == ["attentive"], line
 
 
 def test_a_victory_at_the_table_plays_success(tmp_path: Path):
@@ -393,3 +395,56 @@ def test_initiative_leans_in_without_costing_the_first_crit_its_reaction(tmp_pat
     assert [json.loads(i["arguments"]) for i in c.for_table("Roll for initiative.", 0.0)] == [
         {"emotion": "attentive"}]
     assert [json.loads(i["arguments"]) for i in c.for_table("Nat twenty!", 8.0)] == [{"emotion": "happy"}]
+
+
+# Task 9: an addressed turn nods at once, before the reply's words arrive. ack maps to
+# the intent yes_understanding, which the conversation app plays as understanding2, a
+# 2.62 s nod (attentive plays attentive1, 4.28 s).
+ACK_PERSONA = PERSONA + "  ack: play_emotion:yes_understanding\n"
+
+
+def ack_persona(tmp_path: Path):
+    p = tmp_path / "ack.yaml"; p.write_text(ACK_PERSONA)
+    return load_persona(p)
+
+
+def emotions(items):
+    return [json.loads(i["arguments"])["emotion"] for i in items]
+
+
+def test_plain_addressed_line_gets_ack(tmp_path: Path):
+    c = Choreographer(ack_persona(tmp_path), min_gap_s=0.0, reaction_gap_s=0.0, clock=lambda: 0.0)
+    assert emotions(c.for_addressed("Rocky, and the docks?", 0.0)) == ["yes_understanding"]
+    assert emotions(c.for_addressed("Rocky, roll me a d20", 1.0)) == ["yes_understanding"]  # the roll rule says attentive
+    c2 = Choreographer(ack_persona(tmp_path), min_gap_s=0.0, reaction_gap_s=0.0, clock=lambda: 0.0,
+                       mood_classifier=lambda t: "banana")                                   # nonsense answer
+    assert emotions(c2.for_addressed("Rocky, and the docks?", 0.0)) == ["yes_understanding"]
+    c3 = Choreographer(ack_persona(tmp_path), min_gap_s=0.0, reaction_gap_s=0.0, clock=lambda: 0.0,
+                       mood_classifier=lambda t: (_ for _ in ()).throw(RuntimeError("down")))
+    assert emotions(c3.for_addressed("Rocky, and the docks?", 0.0)) == ["yes_understanding"]
+
+
+def test_ack_falls_back_to_attentive_without_mapping(tmp_path: Path):
+    """TJ's live persona.yaml has no ack line; it nods with its attentive gesture."""
+    c = Choreographer(persona(tmp_path), min_gap_s=0.0, reaction_gap_s=0.0, clock=lambda: 0.0)
+    assert emotions(c.for_addressed("Rocky, and the docks?", 0.0)) == ["attentive"]
+
+
+def test_mood_rule_still_wins_over_ack(tmp_path: Path):
+    asked = []
+    def classify(text):
+        asked.append(text); return "sad"
+    c = Choreographer(ack_persona(tmp_path), min_gap_s=0.0, reaction_gap_s=0.0, clock=lambda: 0.0,
+                      mood_classifier=classify)
+    assert emotions(c.for_addressed("Rocky, that is hilarious", 0.0)) == ["happy"]
+    assert emotions(c.for_addressed("Rocky, what do you think?", 0.0)) == ["thinking"]
+    assert asked == []
+    assert emotions(c.for_addressed("Rocky, poor Tomas is dead", 0.0)) == ["sad"]   # the classifier mood wins too
+
+
+def test_ack_respects_gesture_gap(tmp_path: Path):
+    c = Choreographer(ack_persona(tmp_path), min_gap_s=6.0, reaction_gap_s=0.0, clock=lambda: 0.0)
+    assert emotions(c.for_addressed("Rocky, and the docks?", 0.0)) == ["yes_understanding"]
+    assert c.for_addressed("Rocky, and the bridge?", 2.0) == []                     # inside the gap
+    assert c.for_table("natural 20", 3.0) == []                                     # the ack spent the gap
+    assert emotions(c.for_addressed("Rocky, and the gate?", 6.5)) == ["yes_understanding"]

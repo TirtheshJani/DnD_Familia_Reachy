@@ -111,6 +111,11 @@ GESTURE_TOOLS = frozenset({"play_emotion", "head_tracking", "move_head", "stop_e
 # same history is more likely a new connection starting from the same system message.
 REVISION_WINDOW_S = 30.0
 
+# Every brain log line starts with local wall-clock time, so scripts/latency_report.py can
+# place the turn timing records next to s2s.log's lines.
+LOG_FORMAT = "%(asctime)s.%(msecs)03d %(message)s"
+LOG_DATEFMT = "%Y-%m-%dT%H:%M:%S"
+
 
 @dataclass(frozen=True)
 class _PrefaceStart:
@@ -248,6 +253,8 @@ def _load_robot_connect() -> Any:
 
 
 def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
+    # A no-op when the root logger already has handlers (pytest, or a host that set it up).
+    logging.basicConfig(level=logging.INFO, stream=sys.stdout, format=LOG_FORMAT, datefmt=LOG_DATEFMT)
     cfg = load_config(config_path)
     persona = load_persona(cfg.paths.persona)
     lexicon = Lexicon.load(cfg.paths.lexicon)
@@ -583,7 +590,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             pass
 
     def _instructions(text: str, timer: TurnTimer, *, speaker_role: str | None = None) -> str:
-        """Retrieve for this utterance and prepend the result to the system prompt.
+        """Retrieve for this utterance and put the result at the end of the system prompt,
+        below the stable part llama-server keeps cached (persona.render_system_prompt).
 
         Only ever called on an ADDRESSED turn, so an ignored line costs no retrieval. A
         continuation passes no text, so it costs none either. The length block follows
@@ -915,6 +923,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                 for frame in upstream.stream(outgoing, must_speak=True):
                     if "response.output_text.delta" in frame:
                         spoke = True
+                        timer.mark_once("first_token")
                     yield frame
             except Exception as e:  # upstream down: degrade to silence
                 app.logger.error("upstream failed: %s", e)
@@ -1651,7 +1660,6 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, stream=sys.stdout, format="%(message)s")
     cfg_path = sys.argv[1] if len(sys.argv) > 1 else "config/brain.toml"
     app = create_app(cfg_path)
     cfg = load_config(cfg_path)
