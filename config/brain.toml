@@ -8,6 +8,12 @@ generate_slot = 0
 classify_slot = 1
 classify_timeout_s = 1.5
 classify_cooldown_s = 30
+# The brain starts before llama-server has loaded the model (start_all.sh runs them side by
+# side). If the startup LLM warmup meets a 503, a background thread asks llama's /health
+# every ready_poll_s for up to ready_timeout_s, then warms the live slot once and catches
+# the learner up on any unsummarised sessions.
+ready_timeout_s = 300
+ready_poll_s = 2
 
 [gate]
 follow_up_window_s = 8

@@ -122,3 +122,14 @@ def test_barge_in_section_loads_when_present(tmp_path):
     p.write_text(MINIMAL + '\n[barge_in]\nafter_s = 1.5\nmin_ms = 900\n')
     cfg = load_config(p)
     assert cfg.barge_in.after_s == 1.5 and cfg.barge_in.min_ms == 900
+
+
+def test_llama_readiness_wait_defaults_and_ships_in_brain_toml(tmp_path):
+    """How long the brain waits for llama-server to load before its startup warmup and
+    learning catch-up give up, and how often it asks /health meanwhile."""
+    p = tmp_path / "brain.toml"
+    p.write_text(MINIMAL)
+    cfg = load_config(p)
+    assert cfg.upstream.ready_timeout_s == 300.0 and cfg.upstream.ready_poll_s == 2.0
+    shipped = load_config(Path(__file__).resolve().parents[1] / "config" / "brain.toml").upstream
+    assert (shipped.ready_timeout_s, shipped.ready_poll_s) == (300.0, 2.0)

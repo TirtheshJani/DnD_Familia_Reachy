@@ -21,7 +21,7 @@ import numpy as np
 import requests
 from flask import Flask, Response, jsonify, request, send_from_directory, stream_with_context
 
-from familiar_brain import indexing, learning, modes, tools
+from familiar_brain import indexing, learning, modes, readiness, tools
 from familiar_brain.speaker_id import (
     InsufficientSpeechError,
     SpeakerRegistry,
@@ -527,6 +527,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             "tools": [],
         }
         llm_warmed = False
+        llm_not_ready = False
         frames = 0
         with app.test_request_context("/v1/responses", method="POST", json=warmup_req):
             req_copy = copy.deepcopy(warmup_req)
@@ -563,16 +564,49 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                         frames += 1
                     llm_warmed = True
                 except Exception as exc:
+                    llm_not_ready = readiness.not_ready(exc)
                     app.logger.warning("upstream LLM warmup skipped: %s", exc)
             timer.mark("generation")
         rec = timer.finish(decision="WARMUP", spoke=False)
         return {
             "llm": llm_warmed,
+            "llm_not_ready": llm_not_ready,
             "frames": frames,
             "total_ms": rec["total_ms"],
         }
 
     app.extensions["warmup"] = warmup
+
+    def await_llm(*, baseline: int | None = None, health=None,
+                  clock=time.monotonic, sleep=time.sleep) -> bool:
+        """Wait for llama-server to load, then warm the live slot once and catch the
+        learner up. main() runs this in a background thread when the startup warmup met
+        a 503 or no connection, so app.run is not held up. Returns whether llama came up.
+
+        No warmup if a live turn has reached llama since `baseline` (upstream.started when
+        the wait began): the warmup runs on the live turn's slot, and two requests on one
+        slot at once corrupt each other; the live turn warms the cache anyway. The
+        catch-up re-queues the sessions whose summaries met the 503, and the learner
+        still waits while a session is active.
+        """
+        if baseline is None:
+            baseline = upstream.started
+        check = health or (lambda: readiness.llama_healthy(readiness.health_url(cfg.upstream.base_url)))
+        if not readiness.wait_until(check, timeout_s=cfg.upstream.ready_timeout_s,
+                                    poll_s=cfg.upstream.ready_poll_s, clock=clock, sleep=sleep):
+            app.logger.warning("llama-server not ready after %.0f s: no LLM warmup, and unsummarised "
+                               "sessions wait for the next session start or brain start",
+                               cfg.upstream.ready_timeout_s)
+            return False
+        if upstream.started != baseline:
+            app.logger.info("llama-server ready; LLM warmup skipped, a live turn already reached it")
+        else:
+            res = warmup(warm_llm=True)
+            app.logger.info("llama-server ready; LLM warmup %s", "done" if res["llm"] else "failed")
+        learner.catch_up()
+        return True
+
+    app.extensions["await_llm"] = await_llm
 
     def _resolve_speaker() -> tuple[str | None, float | None]:
         hdr_role = (request.headers.get("X-Familiar-Speaker-Role") or "").strip()
@@ -1751,7 +1785,13 @@ def main() -> None:
         sync_tap()
     warmup_fn = app.extensions.get("warmup")
     if callable(warmup_fn):
-        warmup_fn(warm_llm=(os.environ.get("FAMILIAR_WARMUP_LLM") == "1"))
+        res = warmup_fn(warm_llm=(os.environ.get("FAMILIAR_WARMUP_LLM") == "1"))
+        await_llm = app.extensions.get("await_llm")
+        if res.get("llm_not_ready") and callable(await_llm):
+            # llama-server is still loading: wait for it beside app.run, not before it.
+            baseline = app.extensions["upstream"].started
+            threading.Thread(target=lambda: await_llm(baseline=baseline), daemon=True,
+                             name="llm-ready").start()
     try:
         app.run(host=cfg.server.host, port=cfg.server.port, threaded=True)
     finally:

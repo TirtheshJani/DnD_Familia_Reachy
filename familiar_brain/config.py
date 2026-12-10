@@ -21,6 +21,10 @@ class Upstream:
     classify_slot: int
     classify_timeout_s: float
     classify_cooldown_s: float = 30.0
+    # At startup, how long to wait for llama-server to load its model before the LLM warmup
+    # and the learner's catch-up give up, and how often to ask its /health meanwhile.
+    ready_timeout_s: float = 300.0
+    ready_poll_s: float = 2.0
 
 
 @dataclass(frozen=True)
