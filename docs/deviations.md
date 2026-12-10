@@ -2834,3 +2834,77 @@ scripts/fetch_face_models.py (same hashes as lane A's copy), so the face tests r
 skip.
 
 <!-- end of integration section -->
+
+## P44. Game-night polish: slot isolation, a guarded memory and the native app (2026-12-10)
+
+Done on the afternoon of the game, with the robot connected. Each fix was made on its own
+`game/*` branch and merged into rocky-gaze.
+
+**Rocky runs on reachy_familiar, never Pollen's app.** The first robot check used
+`launch.ps1`, and robot_connect.py started Pollen's `reachy_mini_conversation_app` on the
+robot instead of our own app. That was wrong, and it was stopped at once. The game path is: start
+`reachy_familiar` on the robot (`POST http://10.0.0.100:8000/api/apps/start-app/reachy_familiar`
+or the robot dashboard). The app finds the laptop over UDP 8092 and POSTs /wake to the wake
+daemon (port 8091). The daemon runs `start_all.sh --native-robot --auto-session`. `launch.ps1`,
+`launch_rocky.bat` and robot_connect.py are not for robot runs.
+
+**The campaign memory was corrupted by two requests on one llama slot.** The memory read
+`## Story so roll{expression:<|"|>1d20<|"|>}<tool_call|>`, and a one-line session had a
+summary about a ruin, a hermit and a silver locket. To reproduce it, a streamed tool request
+and a non-streamed summary ran at the same time on the live llama-server's slot 0. Summaries
+came back as "## Story so far out! Let's see what the dice say for you!" and "##". There were
+three ways in, and each is now closed:
+- The summariser has its own slot: `[upstream] summary_slot = 2`, and llama runs `-np 3 -c 36864`
+  (12288 tokens a slot, as before). VRAM with the whole stack up: 8.1 of 12.3 GB.
+- speech-to-speech's `compact_history` (on by default) made a background non-streamed call
+  through the brain on slot 0. start_all.sh now passes `--compact_history False`.
+- Upstream holds a slot-0 lock around every streamed round and `complete()`, with a bounded
+  wait (`[upstream] slot_wait_s = 3.0`, clamped at 0). If the wait runs out, it goes ahead and
+  logs a warning rather than leaving a player waiting. This covers the camera follow-up
+  prefetch and Companion /api/chat.
+
+**The memory refuses markup.** `summariser.ask` rejects answers that hold chat-template or
+tool-call markup. `campaign._fold` refuses a merge whose "## Story so far" section is missing
+or empty, and keeps the old memory.
+
+**Startup waits for llama.** The brain used to warm up and learn at once, and got a 503 while
+llama was loading. `familiar_brain/readiness.py` now polls llama's /health, and an `llm-ready`
+thread then warms up (unless a real turn got there first) and runs the learner's catch-up
+(`[upstream] ready_timeout_s = 300`, `ready_poll_s = 2`).
+
+**Small fixes.** The Companion face-enrol dialog says why enrolment failed (cancelled, timed
+out, no frame, or not exactly one face). The persona's acknowledgement nod
+(`play_emotion:yes_understanding`) was not a move the native app knew. It now maps to
+`yes1`/`understanding1` in `EMOTION_LIBRARY`, and a test checks that every persona gesture
+has a native move. The app was redeployed to the robot, which also brought over the
+mic-stall fixes 61e3e60 and ae0ad14 that the robot did not yet have.
+
+**Data repairs (data/ is gitignored).** Backups were made first, in
+data/backups/sessions-20261210-pre-game/ (all sessions and familiar.db). The repairs:
+- The corrupted campaign-memory.md and .prev.md were deleted.
+- The made-up summary of 20261125-094027 was replaced with the empty summary, and its chunks
+  were removed from the store.
+- A learning run with no robot and no session (`--skip-robot`) summarised the two 2026-11-26
+  sessions and rebuilt the memory. Thirty agents checked every claim in the 2.85-hour game
+  summary against its transcript. They found real-life table talk (a coworker, food, the robot
+  itself), player characters listed as NPCs, and "a casino" for the yacht. 20261126-191123's
+  summary was rewritten from the verified facts only, with no player names. The 30-minute
+  warm-up session 20261126-185453 was set to the empty summary, because it held only chatter
+  before the game.
+- Both summaries were re-indexed, and the brain rebuilt the campaign memory from them.
+  Asked "who threw the party on the yacht?", Rocky answered "Lydia Trenavane".
+
+**Rehearsal on the native path.** Starting reachy_familiar on the robot woke the stack through
+the wake daemon. The stack reported "Skipping robot connection (--native-robot: reachy_familiar
+manages link)" and auto-started a session. The robot showed connected via reachy_familiar with
+a live mic level. Text turns took 0.85 to 1.76 s to first text. Afterwards the rehearsal session
+was ended and purged (no files or chunks left), the app was stopped, and the stack went back to
+sleep (0 MiB).
+
+**Known gaps for tonight.** The prompt still evaluates about 1,800 tokens a turn (Task 6's
+800 was not reached). Summaries of sessions that are mostly table chatter are thin and need a
+read before they are trusted. The native app has a 3.5 s emotion cooldown. The phone Companion
+UI needs the Hyper-V firewall rule for port 8090 (an admin step, left to TJ).
+
+**Verification.** Full suite on Windows at the merged head: 1060 passed, 15 skipped, 3
+deselected (P43: 1020 passed, 14 skipped). data/logs was unchanged by the run.
