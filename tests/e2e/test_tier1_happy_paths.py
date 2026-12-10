@@ -1194,7 +1194,7 @@ def test_t1_f13_2_checkpoint_force_summarises_and_updates_campaign_memory(e2e_st
     e2e_stack.client.post_turn("Rocky, we entered the sunken observatory in Old Town.")
     e2e_stack.client.note("Met Archivist Vane at the sunken observatory.")
     e2e_stack.llm.queue_chat("## Scenes\n- Entered the sunken observatory.\n## NPCs met\n- Archivist Vane.\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Campaign memory\n## Active threads\n- Observatory mystery with Archivist Vane.\n")
+    e2e_stack.llm.queue_chat("# Campaign memory\n## Story so far\n- Entered the sunken observatory.\n## Active threads\n- Observatory mystery with Archivist Vane.\n")
     cp = e2e_stack.client.checkpoint(force=True)
     assert cp.status_code == 200, cp.text
     data = cp.json()
@@ -1208,7 +1208,7 @@ def test_t1_f13_3_checkpoint_keeps_session_active_and_appending(e2e_stack: Stack
     e2e_stack.llm.queue_response_text("Before break.")
     e2e_stack.client.post_turn("Rocky, log phase one.")
     e2e_stack.llm.queue_chat("## Scenes\n- Phase one.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Campaign memory\n- Phase one.\n")
+    e2e_stack.llm.queue_chat("# Campaign memory\n## Story so far\n- Phase one.\n")
     assert e2e_stack.client.checkpoint(force=True).status_code == 200
     assert e2e_stack.client.get_state()["session"] == sid
     e2e_stack.llm.queue_response_text("After break.")
@@ -1223,13 +1223,13 @@ def test_t1_f13_4_session_end_after_checkpoint_writes_full_summary(e2e_stack: St
     e2e_stack.llm.queue_response_text("Part A.")
     e2e_stack.client.post_turn("Rocky, we fought the clockwork hound.")
     e2e_stack.llm.queue_chat("## Scenes\n- Fought clockwork hound.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Campaign memory\n- Clockwork hound.\n")
+    e2e_stack.llm.queue_chat("# Campaign memory\n## Story so far\n- Clockwork hound.\n")
     assert e2e_stack.client.checkpoint(force=True).status_code == 200
 
     e2e_stack.llm.queue_response_text("Part B.")
     e2e_stack.client.post_turn("Rocky, we recovered the silver astrolabe.")
     e2e_stack.llm.queue_chat("## Scenes\n- Fought clockwork hound and recovered silver astrolabe.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- Silver astrolabe.\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Campaign memory\n- Clockwork hound and silver astrolabe.\n")
+    e2e_stack.llm.queue_chat("# Campaign memory\n## Story so far\n- Clockwork hound and silver astrolabe.\n")
     end_r = e2e_stack.client.end_session()
     assert end_r.status_code == 200
     summary_file = e2e_stack.sessions_dir / f"{sid}.summary.md"
@@ -1246,7 +1246,7 @@ def test_t1_f13_5_post_checkpoint_turns_retrieve_checkpointed_facts(e2e_stack: S
     e2e_stack.llm.queue_response_text("Noted.")
     e2e_stack.client.post_turn("Rocky, remember Captain Voss gave us the obsidian sigil.")
     e2e_stack.llm.queue_chat("## Scenes\n- Captain Voss gave the obsidian sigil.\n## NPCs met\n- Captain Voss.\n## Decisions\n- none\n## Loot\n- Obsidian sigil.\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Campaign memory\n- Captain Voss and the obsidian sigil.\n")
+    e2e_stack.llm.queue_chat("# Campaign memory\n## Story so far\n- Captain Voss and the obsidian sigil.\n")
     assert e2e_stack.client.checkpoint(force=True).status_code == 200
     e2e_stack.llm.queue_tool_roundtrip("recall", {"query": "obsidian sigil Captain Voss", "scope": "all"}, "Captain Voss gave it.")
     e2e_stack.client.post_turn("Rocky, who gave us the obsidian sigil?")
@@ -1274,14 +1274,14 @@ def test_t1_f14_2_checkpoint_unforced_succeeds_when_muted_or_deep_night(e2e_stac
     e2e_stack.client.note("Quiet break note about the belltower.")
     e2e_stack.client.mute()
     e2e_stack.llm.queue_chat("## Scenes\n- Belltower note.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Campaign memory\n- Belltower.\n")
+    e2e_stack.llm.queue_chat("# Campaign memory\n## Story so far\n- Belltower.\n")
     r1 = e2e_stack.client.checkpoint(force=False)
     assert r1.status_code == 200 and r1.json()["ok"] is True
 
     e2e_stack.client.unmute()
     e2e_stack.client.deep_night(True)
     e2e_stack.llm.queue_chat("## Scenes\n- Belltower night.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Campaign memory\n- Belltower night.\n")
+    e2e_stack.llm.queue_chat("# Campaign memory\n## Story so far\n- Belltower night.\n")
     r2 = e2e_stack.client.checkpoint(force=False)
     assert r2.status_code == 200 and r2.json()["ok"] is True
 
@@ -1321,7 +1321,7 @@ def test_t1_f14_5_session_start_and_end_does_not_leak_live_index_threads(e2e_sta
         e2e_stack.llm.queue_response_text("Ack.")
         e2e_stack.client.post_turn("Rocky, ping.")
         e2e_stack.llm.queue_chat("## Scenes\n- Ping.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-        e2e_stack.llm.queue_chat("# Memory\n- Ping.\n")
+        e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Ping.\n")
         e2e_stack.client.end_session()
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
@@ -1702,7 +1702,7 @@ def test_t1_f20_3_full_ui_control_api_sequence_updates_state(e2e_stack: StackHan
     assert e2e_stack.client.note("UI note saved.").status_code == 200
     assert e2e_stack.client.reindex().status_code == 200
     e2e_stack.llm.queue_chat("## Scenes\n- UI note.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- UI note.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- UI note.\n")
     assert e2e_stack.client.checkpoint(force=True).status_code == 200
     assert e2e_stack.client.end_session().status_code == 200
     assert e2e_stack.client.purge_session(sid).status_code == 200
@@ -1725,7 +1725,7 @@ def test_t1_f20_5_ui_checkpoint_updates_memory_without_stopping_timer(e2e_stack:
     t_start = e2e_stack.client.get_state()["session_started_at"]
     e2e_stack.client.note("Discovered a hidden stairwell behind the tapestry.")
     e2e_stack.llm.queue_chat("## Scenes\n- Hidden stairwell.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- Hidden stairwell.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Hidden stairwell.\n")
     cp = e2e_stack.client.checkpoint(force=True)
     assert cp.status_code == 200 and cp.json()["campaign_updated"] is True
     assert e2e_stack.client.get_state()["session_started_at"] == t_start

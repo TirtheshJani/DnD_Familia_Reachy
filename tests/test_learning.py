@@ -105,7 +105,6 @@ def test_a_failed_summary_keeps_the_raw_log_for_the_next_catch_up(tmp_path):
     assert unsummarised(tmp_path / "sessions") == [raw]
 
 
-
 def test_a_summary_crossed_with_a_live_tool_call_keeps_the_raw_log_unlearnt(tmp_path):
     """A summary that shared a llama-server slot with a tool-calling turn came back as
     tool-call markup (2026-12-10). It is refused like a timeout: nothing written."""
@@ -120,6 +119,7 @@ def test_a_summary_crossed_with_a_live_tool_call_keeps_the_raw_log_unlearnt(tmp_
     assert raw.exists() and not raw.with_suffix(".summary.md").exists()
     assert unsummarised(tmp_path / "sessions") == [raw]
     assert not (tmp_path / "sessions" / "campaign-memory.md").exists()
+
 
 def test_a_purged_session_still_queued_is_skipped(tmp_path):
     raw = _raw(tmp_path / "sessions", "s1")

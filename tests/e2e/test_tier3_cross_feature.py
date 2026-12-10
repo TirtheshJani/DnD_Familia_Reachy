@@ -106,7 +106,7 @@ def test_t3_06_f13_f14_checkpoint_mid_session_then_purge_older_session(e2e_stack
     cur_sid = e2e_stack.client.start_session().json()["session"]
     e2e_stack.client.note("New clocktower clue.")
     e2e_stack.llm.queue_chat("## Scenes\n- New clocktower.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- New clocktower.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- New clocktower.\n")
     assert e2e_stack.client.checkpoint(force=True).status_code == 200
     assert e2e_stack.client.get_state()["session"] == cur_sid
     assert e2e_stack.client.purge_session(old_sid).json()["purged"] is True
@@ -121,7 +121,7 @@ def test_t3_07_f13_f9_lexicon_corrected_utterances_flow_into_checkpoint(e2e_stac
     e2e_stack.llm.queue_response_text("Logged.")
     e2e_stack.client.post_turn("Rocky, Brock Trinivane entered Nepheria.")
     e2e_stack.llm.queue_chat("## Scenes\n- Brokk Trenevain entered Nephria.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- Brokk Trenevain in Nephria.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Brokk Trenevain in Nephria.\n")
     assert e2e_stack.client.checkpoint(force=True).status_code == 200
     raw = (e2e_stack.sessions_dir / f"{sid}.jsonl").read_text(encoding="utf-8")
     assert "Brokk Trenevain" in raw and "Nephria" in raw
@@ -190,7 +190,7 @@ def test_t3_11_f17_f14_player_name_rejected_by_enroll_and_scrubbed_from_checkpoi
     e2e_stack.client.start_session()
     e2e_stack.client.note("Opened the vault.")
     e2e_stack.llm.queue_chat("## Scenes\n- Opened the vault.\n- TJ took a sip of coffee.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- Opened the vault.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Opened the vault.\n")
     cp = e2e_stack.client.checkpoint(force=True)
     assert cp.status_code == 200
     sp = cp.json().get("summary_path")
@@ -236,7 +236,7 @@ def test_t3_15_f20_f13_ui_checkpoint_and_note_searchable_via_recall(e2e_stack: S
     e2e_stack.client.start_session()
     assert e2e_stack.client.note("Bellwarden Corvus guards the north bridge.").status_code == 200
     e2e_stack.llm.queue_chat("## Scenes\n- Crossed north bridge.\n## NPCs met\n- Bellwarden Corvus.\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- Bellwarden Corvus at north bridge.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Bellwarden Corvus at north bridge.\n")
     assert e2e_stack.client.checkpoint(force=True).status_code == 200
     e2e_stack.llm.queue_tool_roundtrip("recall", {"query": "Bellwarden Corvus", "scope": "all"}, "He guards the north bridge.")
     e2e_stack.client.post_turn("Rocky, who is Bellwarden Corvus?")
@@ -340,7 +340,7 @@ def test_t3_22_f12_f13_learn_summarises_sep16_without_sep11_ghosts(e2e_stack: St
             encoding="utf-8",
         )
     e2e_stack.llm.queue_chat("## Scenes\n- Sep 16 playtest.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- Sep 16 playtest.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Sep 16 playtest.\n")
     r = e2e_stack.client.learn()
     assert r.status_code == 200
     assert "20260916-182232-0189cc" in r.json()["queued"]

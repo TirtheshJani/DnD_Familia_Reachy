@@ -334,7 +334,6 @@ def test_learner_recheck_rebuilds_remaining_sessions_when_purge_lands_mid_refres
         store.close()
 
 
-
 GOOD = memory("good")
 
 
