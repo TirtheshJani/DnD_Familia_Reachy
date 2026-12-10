@@ -273,6 +273,19 @@ def test_a_lone_or_unclosed_asterisk_is_literal():
     assert clean_spoken("Options:\n* Fight\n* Flee") == "Options:\n* Fight\n* Flee"
 
 
+def test_star_inside_a_word_or_number_is_literal_even_with_a_later_span():
+    """A '*' between letters or digits cannot open or close a span, so a later asterisk
+    does not pair with it. Pairing turned "2d6*2" into "2d62" and left "Never*"."""
+    from familiar_brain.responses_api import clean_spoken
+
+    assert clean_spoken("Deal 2d6*2 damage. *Never* flee.") == "Deal 2d6*2 damage. Never flee."
+    assert clean_spoken("I rolled 2*6 and you *nod*") == "I rolled 2*6 and you nod"
+    assert clean_spoken("*whirs (softly)* A twelve.") == "whirs A twelve."
+    for text in ("Deal 2d6*2 damage. *Never* flee.", "I rolled 2*6 and you *nod*"):
+        for step in (1, 3, 7):
+            assert _streamed(text, step) == clean_spoken(text), (text, step)
+
+
 def test_streamed_reply_matches_clean_spoken():
     """SpokenFilter holds text by the same rules, so what streams out is the cleaned reply."""
     from familiar_brain.responses_api import clean_spoken

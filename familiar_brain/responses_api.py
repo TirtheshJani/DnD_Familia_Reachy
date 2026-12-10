@@ -276,33 +276,53 @@ _SPACE_BEFORE_PUNCT = re.compile(r"\s+([.,!?;:])")
 _SPACES = re.compile(r"\s{2,}")
 
 
+# A closed parenthesis is blanked to this rather than to spaces, so a "*" right next to
+# it still has a non-space neighbour ("*whirs (softly)*" closes).
+_GAP = "\x00"
+
+
 def _blank_parens(text: str) -> str:
-    """Every closed parenthesis, nested ones included, as spaces of the same length, so
-    positions in the text still line up with the original."""
+    """Every closed parenthesis, nested ones included, as _GAP characters of the same
+    length, so positions in the text still line up with the original."""
     while True:
-        blanked = _PAREN.sub(lambda m: " " * len(m.group()), text)
+        blanked = _PAREN.sub(lambda m: _GAP * len(m.group()), text)
         if blanked == text:
             return text
         text = blanked
 
 
-def _is_delimiter(text: str, m: re.Match) -> bool:
-    """A run of asterisks opens or closes a span unless it has whitespace (or the end of
-    the text) on both sides, as in "5 * 3" or a bullet."""
-    before = text[m.start() - 1] if m.start() else " "
-    after = text[m.end()] if m.end() < len(text) else " "
-    return not (before.isspace() and after.isspace())
+def _neighbours(text: str, m: re.Match) -> tuple[str, str]:
+    """The characters either side of an asterisk run, a space past either end."""
+    return (text[m.start() - 1] if m.start() else " ",
+            text[m.end()] if m.end() < len(text) else " ")
+
+
+def _can_open(text: str, m: re.Match) -> bool:
+    """A run opens a span only at the start of a word: no letter or digit before it and
+    no space after it. So "2*6", "2d6*2", "5 * 3" and a bullet open nothing."""
+    before, after = _neighbours(text, m)
+    return not before.isalnum() and not after.isspace()
+
+
+def _can_close(text: str, m: re.Match) -> bool:
+    """A run closes a span only at the end of a word: no space before it and no letter
+    or digit after it."""
+    before, after = _neighbours(text, m)
+    return not before.isspace() and not after.isalnum()
 
 
 def _unstar(text: str) -> str:
-    """Asterisk spans paired left to right: a short one unwrapped to its words, a longer
-    one dropped. A last opener with no closer is left as it is."""
-    delims = [m for m in _STARS.finditer(text) if _is_delimiter(text, m)]
-    out, last = [], 0
-    for opener, closer in zip(delims[::2], delims[1::2]):
-        inner = text[opener.end():closer.start()]
-        out += [text[last:opener.start()], inner if len(inner.split()) <= MAX_EMPHASIS_WORDS else " "]
-        last = closer.end()
+    """Asterisk spans paired left to right, an opener with the next closer after it: a
+    short one unwrapped to its words, a longer one dropped. Every other run, and a last
+    opener with no closer, is left as it is."""
+    out, last, opener = [], 0, None
+    for m in _STARS.finditer(text):
+        if opener is None:
+            opener = m if _can_open(text, m) else None
+        elif _can_close(text, m):
+            inner = text[opener.end():m.start()]
+            out += [text[last:opener.start()], inner if len(inner.split()) <= MAX_EMPHASIS_WORDS else " "]
+            last, opener = m.end(), None
     out.append(text[last:])
     return "".join(out)
 
@@ -316,25 +336,28 @@ def clean_spoken(text: str) -> str:
     open_paren = text.find("(")
     if open_paren >= 0:
         text = text[:open_paren]
-    text = _TELEPATHIC.sub("", _unstar(text))
+    text = _TELEPATHIC.sub("", _unstar(text).replace(_GAP, " "))
     text = _SPACE_BEFORE_PUNCT.sub(r"\1", text)
     return _SPACES.sub(" ", text).strip()
 
 
 def _safe_end(text: str) -> int:
     """How much of the streamed text clean_spoken can already clean for good: up to the
-    first unclosed "(", an asterisk span still open, or an asterisk run at the very end
-    (the next character decides whether it opens anything)."""
+    first unclosed "(", an asterisk span still open, or an asterisk run with nothing
+    settled after it (the next character, or whether that "(" closes, decides what it
+    does). Runs pair by the same rules as in _unstar."""
     blanked = _blank_parens(text)
     end = blanked.find("(")
     blanked = blanked if end < 0 else blanked[:end]
     opener = None
     for m in _STARS.finditer(blanked):
-        if m.end() == len(text):
-            return m.start() if opener is None else opener
-        if _is_delimiter(blanked, m):
-            opener = m.start() if opener is None else None
-    return len(blanked) if opener is None else opener
+        if m.end() == len(blanked):
+            return m.start() if opener is None else opener.start()
+        if opener is None:
+            opener = m if _can_open(blanked, m) else None
+        elif _can_close(blanked, m):
+            opener = None
+    return len(blanked) if opener is None else opener.start()
 
 
 class SpokenFilter:
