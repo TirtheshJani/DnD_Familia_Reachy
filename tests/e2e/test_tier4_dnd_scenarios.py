@@ -79,7 +79,7 @@ def test_t4_02_full_session_lifecycle_play_break_checkpoint_end_and_purge(e2e_st
     e2e_stack.client.note("Met the lantern-maker in Old Town.")
 
     e2e_stack.llm.queue_chat("## Scenes\n- Brokk Trenevain scouted Old Town.\n## NPCs met\n- Lantern-maker.\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- Scouted Old Town.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Scouted Old Town.\n")
     cp = e2e_stack.client.checkpoint(force=True)
     assert cp.status_code == 200 and e2e_stack.client.get_state()["session"] == sid
 
@@ -87,7 +87,7 @@ def test_t4_02_full_session_lifecycle_play_break_checkpoint_end_and_purge(e2e_st
     assert e2e_stack.client.post_turn("Rocky, we found the jade sigil after the break.").text
 
     e2e_stack.llm.queue_chat("## Scenes\n- Scouted Old Town and found the jade sigil.\n## NPCs met\n- Lantern-maker.\n## Decisions\n- none\n## Loot\n- Jade sigil.\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- Found jade sigil in Old Town.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Found jade sigil in Old Town.\n")
     assert e2e_stack.client.end_session().status_code == 200
 
     summary = e2e_stack.sessions_dir / f"{sid}.summary.md"

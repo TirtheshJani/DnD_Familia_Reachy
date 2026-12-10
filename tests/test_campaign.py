@@ -333,3 +333,39 @@ def test_learner_recheck_rebuilds_remaining_sessions_when_purge_lands_mid_refres
         lr.close(timeout=5.0)
         store.close()
 
+
+GOOD = memory("good")
+
+
+def _with_good_memory(tmp_path: Path) -> tuple[Path, Store]:
+    d = _sessions(tmp_path, **{"20260916-a": S1})
+    store = _store(tmp_path)
+    refresh_campaign(d, store=store, llm=MergeLLM(reply=lambda m: GOOD))
+    _sessions(tmp_path, **{"20260923-b": S2})
+    return d, store
+
+
+# Replies seen when the campaign merge shared a llama-server slot with the brain's startup
+# warmup (a streamed tool-calling turn): the first is what campaign-memory.md held on
+# 2026-12-10. None of them may replace a good memory.
+@pytest.mark.parametrize("reply", [
+    '## Story so roll{expression:<|"|>1d20<|"|>}<tool_call|>',
+    "## Story so far out! Let's see what the dice say for you!",
+    "##",
+    "## Story so far",
+    "## Story so far\n\n## NPCs\n- Mother Ysolde\n",
+])
+def test_a_merge_cut_short_or_crossed_with_a_live_turn_leaves_the_old_memory(tmp_path, reply):
+    d, store = _with_good_memory(tmp_path)
+    before = (d / CAMPAIGN_FILE).read_text(encoding="utf-8")
+    with pytest.raises(ValueError):
+        refresh_campaign(d, store=store, llm=MergeLLM(reply=lambda m: reply))
+    assert (d / CAMPAIGN_FILE).read_text(encoding="utf-8") == before
+    assert campaign_due(d)
+    assert any("Story good" in text for _, text, _ in _rows(store))
+
+
+def test_a_short_memory_with_its_story_still_merges(tmp_path):
+    d, store = _with_good_memory(tmp_path)
+    assert refresh_campaign(d, store=store, llm=MergeLLM(reply=lambda m: "## Story so far\n- A, B\n")) == 1
+    assert campaign.read_body(d / CAMPAIGN_FILE) == "## Story so far\n- A, B\n"
