@@ -25,6 +25,15 @@ def test_passthrough_text_stream(fake):
     assert fake.requests[-1]["body"]["id_slot"] == 0
 
 
+def test_requests_ask_llama_to_reuse_its_prompt_cache(fake):
+    """The system prompt now starts with a stable prefix; cache_prompt asks llama-server
+    to keep it evaluated between turns rather than relying on the server's default."""
+    up = Upstream(base_url=fake.base_url, generate_slot=0, brain_tool_names=set())
+    list(up.stream({"input": [{"role": "user", "content": "hi"}], "stream": True}))
+    assert fake.requests[-1]["body"]["cache_prompt"] is True
+    up.complete({"input": [{"role": "user", "content": "hi"}]})
+    assert fake.requests[-1]["body"]["cache_prompt"] is True
+
 def test_brain_tool_is_executed_and_round_tripped(fake):
     tools.register(roll_tool)
     call = {"id": "fc1", "type": "function_call", "call_id": "c1", "name": "roll",
@@ -168,6 +177,34 @@ def test_a_camera_call_is_an_answer_and_needs_no_second_ask(fake):
     fake.responses_events.append(_silent("camera", "call_cam"))
     up = Upstream(base_url=fake.base_url, generate_slot=0, brain_tool_names=set())
     list(up.stream({"input": [{"role": "user", "content": "Rocky, what do you see?"}], "stream": True},
+                   must_speak=True))
+    assert len(_responses_bodies(fake)) == 1
+
+
+def test_a_reply_that_is_only_a_stage_direction_is_asked_again(fake):
+    """Text-to-speech never hears a stage direction (clean_spoken), so a reply made only
+    of one is as silent as no text at all."""
+    fake.responses_events.extend([
+        [{"type": "response.output_text.delta", "delta": "(Rocky tilts his head,"},
+         {"type": "response.output_text.delta", "delta": " considering.)"},
+         {"type": "response.completed", "response": {"id": "r1", "output": []}}],
+        _spoken("A fine plan."),
+    ])
+    up = Upstream(base_url=fake.base_url, generate_slot=0, brain_tool_names=set())
+    evs = _events(list(up.stream({"input": [{"role": "user", "content": "Rocky, what do you think?"}],
+                                  "tools": APP_TOOLS, "stream": True}, must_speak=True)))
+    assert len(_responses_bodies(fake)) == 2
+    assert any(e.get("delta") == "A fine plan." for e in evs)
+    assert [e["type"] for e in evs].count("response.completed") == 1
+
+
+def test_a_reply_with_words_beside_a_stage_direction_is_not_asked_again(fake):
+    fake.responses_events.append(
+        [{"type": "response.output_text.delta", "delta": "(Rocky tilts his head.)"},
+         {"type": "response.output_text.delta", "delta": " A fine plan."},
+         {"type": "response.completed", "response": {"id": "r1", "output": []}}])
+    up = Upstream(base_url=fake.base_url, generate_slot=0, brain_tool_names=set())
+    list(up.stream({"input": [{"role": "user", "content": "Rocky, what do you think?"}], "stream": True},
                    must_speak=True))
     assert len(_responses_bodies(fake)) == 1
 

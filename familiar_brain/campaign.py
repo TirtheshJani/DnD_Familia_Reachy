@@ -44,7 +44,7 @@ log = logging.getLogger("familiar.campaign")
 CAMPAIGN_FILE = "campaign-memory.md"
 PREV_FILE = "campaign-memory.prev.md"
 # About 1500 tokens. Small enough that the merge (memory, one session summary, prompt and
-# reply) stays under 7k tokens of a 16k slot, and that the whole of it is about ten
+# reply) stays under 7k tokens of a 12k slot, and that the whole of it is about ten
 # chunks, of which build_context takes the few that match the question. Not more: the
 # prompt budget is max_context_chars 4800 for every corpus together.
 CAMPAIGN_CAP = 6000
@@ -205,12 +205,31 @@ def _heading(line: str) -> str:
     return line.lstrip("#").strip().lower()
 
 
+def _has_story(md: str) -> bool:
+    """Whether a merge reply has a Story so far heading with a line under it. The prompt asks
+    for that heading, and for '- none' under any heading with nothing, so every memory has
+    one. A reply cut short or crossed with a live turn ("##", "## Story so far" and nothing
+    more, "## Story so far out! Let's see what the dice say") does not, and must not replace
+    a good memory."""
+    lines = md.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("#") and _heading(line) == "story so far":
+            for below in lines[i + 1:]:
+                if below.startswith("#"):
+                    break
+                if below.strip():
+                    return True
+    return False
+
+
 def _fold(body: str, sid: str, summary: str, *, llm, players: list[str]) -> str:
     content = ("=== CAMPAIGN MEMORY SO FAR ===\n"
                + (body if body.strip() else "(nothing yet: this is the first session)\n")
                + f"\n=== SUMMARY OF SESSION {sid} ===\n{summary}")
     md = ask(llm, CAMPAIGN_PROMPT, content, players=players, what=f"campaign memory + {sid}",
              max_tokens=CAMPAIGN_MAX_TOKENS)
+    if not _has_story(md):
+        raise ValueError(f"campaign memory + {sid} came back with no '## Story so far' section; merge refused")
     return _cap(md if md.endswith("\n") else md + "\n")
 
 

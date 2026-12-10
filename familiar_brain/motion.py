@@ -31,7 +31,9 @@ MoodClassifier = Callable[[str], str | None]
 # answer "none"; anything outside this tuple is no gesture. cheer is a victory for the
 # party (success), split from amused (happy) so a slain dragon does not get the grin a
 # joke gets; angry, joyful, and curious widen the living-creature palette.
-REACTION_MOODS: tuple[str, ...] = ("amused", "cheer", "alarmed", "sad", "scared")
+REACTION_MOODS: tuple[str, ...] = (
+    "amused", "cheer", "alarmed", "sad", "scared", "curious", "joyful", "angry",
+)
 
 # Lines shorter than this never reach the reaction call: "pass the chips" is not
 # narration, and the keyword rules already cover short outbursts. An AMBIENT line skips
@@ -68,8 +70,9 @@ _ALONE = r"(?=\s*([.!?]|$))"
 TABLE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(nat(ural)? ?(one|1)|crit(ical)? ?fail(ure|ed|s)?|fumbl(e|ed|es|ing))\b", re.I), "alarmed"),
     # "rolled a twenty" for the transcripts that drop the "nat". Not "crits": "he crits
-    # you for 22" is the monster's, and amused would grin at it.
-    (re.compile(r"\b(nat(ural)? ?(twenty|20)|crit(ical)?( hit)?|rolled an? (twenty|20))\b", re.I), "amused"),
+    # you for 22" is the monster's, and amused would grin at it. Not "Critical Role", the
+    # show the table chats about between turns.
+    (re.compile(r"\b(nat(ural)? ?(twenty|20)|crit(ical)?(?! role)( hit)?|rolled an? (twenty|20))\b", re.I), "amused"),
     (re.compile(r"\b(went down|(he|she|they)('s|'re| is| are) (down|dead|dying)|get (him|her|them) up|unconscious)\b", re.I), "scared"),
     (re.compile(rf"\b({_LAUGHTER})\b", re.I), "amused"),
     # The transcriber's own note of laughter. Not a bare "laughs": the DM narrates that.
@@ -150,6 +153,11 @@ ADDRESSED_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\broll\b", re.I), "attentive"),
 )
 DEFAULT_ADDRESSED_MOOD = "attentive"
+
+# What an addressed turn with no other mood plays: a short nod the moment the line lands,
+# so the table sees Rocky heard before the words arrive (plan 2026-12-09, Task 9). A
+# persona with no ack gesture nods with its attentive one.
+ACK_MOOD = "ack"
 
 
 def table_mood(text: str) -> str | None:
@@ -254,7 +262,7 @@ class Choreographer:
         return [item]
 
     def for_addressed(self, text: str, now: float) -> list[dict]:
-        """The gesture for a reply whose line carries a mood, or nothing."""
+        """The gesture for a reply: its line's mood, else the ack nod; nothing inside the gap."""
         gaps = self._effective_gaps()
         if gaps is None:
             return []
@@ -266,11 +274,11 @@ class Choreographer:
             try:
                 mood = self.mood_classifier(text)
             except Exception as e:  # a dead classify slot must not cost the reply
-                log.warning("mood classifier failed (%s); no gesture", type(e).__name__)
+                log.warning("mood classifier failed (%s); ack instead", type(e).__name__)
                 mood = None
             log.info("mood call answered %r", mood)
         if mood == DEFAULT_ADDRESSED_MOOD or mood not in self.persona.gestures:
-            return []
+            mood = ACK_MOOD if ACK_MOOD in self.persona.gestures else DEFAULT_ADDRESSED_MOOD
         return self._gated(mood, now)
 
     def for_table(self, text: str, now: float, *, ambient: bool = False) -> list[dict]:

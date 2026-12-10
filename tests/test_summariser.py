@@ -121,7 +121,7 @@ def test_summarise_session_drops_lines_naming_players(tmp_path):
 
 
 # Long sessions: map-reduce over windows (deviation P18). A four hour session is about
-# 115k characters after de-duplication and llama-server gives each slot about 16k tokens.
+# 115k characters after de-duplication and llama-server gives each slot 12288 tokens.
 
 import math  # noqa: E402
 
@@ -325,3 +325,36 @@ def test_an_embedder_failure_leaves_the_live_chunks_and_no_summary(tmp_path):
         summarise_session(p, store=store, llm=FakeLLM())
     assert sorted(f.name for f in p.parent.iterdir()) == [p.name]
     assert store.db.execute("SELECT DISTINCT source FROM chunks").fetchall() == [(p.name,)]
+
+
+# Replies seen when a summary shared a llama-server slot with a streamed tool-calling turn
+# (reproduced against the live server, 2026-12-10). They are not summaries and must not be
+# written as one: the session stays unsummarised and is retried later.
+CROSSTALK = [
+    '## Story so roll{expression:<|"|>1d20<|"|>}<tool_call|>',
+    "<|tool_call>call:roll{expression:<|\"|>1d20<|\"|>}<tool_call|>",
+    "## Scenes\n- The cistern\n<start_of_turn>model\nThe result of the d20 roll is 17.",
+    "## Scenes\n- The cistern<end_of_turn>",
+    "## Scenes\n- The cistern\n<|turn>model",
+    "## Scenes\n- The cistern\ncall:roll",
+]
+
+
+@pytest.mark.parametrize("reply", CROSSTALK)
+def test_a_reply_carrying_chat_template_or_tool_call_markup_is_refused(tmp_path, reply):
+    p = _session(tmp_path)
+    store = Store(tmp_path / "k.db", embedder=FakeEmbedder())
+    with pytest.raises(ValueError, match="markup"):
+        summarise_session(p, store=store, llm=RecordingLLM(reply=lambda m: reply))
+    assert sorted(f.name for f in p.parent.iterdir()) == [p.name]  # no summary, no temp file
+
+
+def test_a_clean_summary_with_ordinary_punctuation_still_passes(tmp_path):
+    clean = ("## Scenes\n- The party crossed the bridge; the toll-keeper wanted 3 gold.\n"
+             "## NPCs met\n- Odo (the ferryman) | a ferryman of Saltmere\n## Decisions\n- Paid: grudgingly\n"
+             "## Loot\n- none\n## Open threads\n- Who is <the Hooded One>?\n"
+             '## Memorable lines\n- "Call me when the tide turns."\n')
+    p = _session(tmp_path)
+    out = summarise_session(p, store=Store(tmp_path / "k.db", embedder=FakeEmbedder()),
+                            llm=RecordingLLM(reply=lambda m: clean))
+    assert out.read_text(encoding="utf-8") == clean

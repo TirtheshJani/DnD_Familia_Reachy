@@ -6,8 +6,21 @@ port = 8090
 base_url = "http://127.0.0.1:8080/v1"
 generate_slot = 0
 classify_slot = 1
+# Summariser and campaign memory get their own slot: sharing slot 0 with a live reply
+# corrupts both. Needs llama-server -np 3 (scripts/start_all.sh).
+summary_slot = 2
 classify_timeout_s = 1.5
 classify_cooldown_s = 30
+# The brain starts before llama-server has loaded the model (start_all.sh runs them side by
+# side). If the startup LLM warmup meets a 503, a background thread asks llama's /health
+# every ready_poll_s for up to ready_timeout_s, then warms the live slot once and catches
+# the learner up on any unsummarised sessions.
+ready_timeout_s = 300
+ready_poll_s = 2
+# One brain request at a time on generate_slot: two at once corrupt each other's output
+# (a compaction or the companion chat beside a live turn). A request waits at most this
+# long for the one ahead of it to finish, then goes ahead anyway with a warning.
+slot_wait_s = 3.0
 
 [gate]
 follow_up_window_s = 8
@@ -30,11 +43,21 @@ embedder = "bge"
 
 [motion]
 min_gesture_gap_s = 6
-# Was 15 while every reaction cost a call on the classify slot. Most now come from the
-# keyword rules in motion.py, which cost nothing, so the table gets a look more often.
-reaction_gap_s = 10
+# Tuned on the replay of 2026-11-26 (deviation P41): with the embedding mood match firing
+# about one reaction a minute, 20 s between reactions keeps a busy stretch to at most 3
+# gestures a minute. Was 10 while nearly every reaction came from the keyword rules.
+reaction_gap_s = 20
 mode_timeout_s = 300
 llm_reaction = false
+# Table reactions from the embedding mood match as well as the keyword rules; no LLM call.
+# The "none" examples in the prototypes do most of the filtering, so the threshold and
+# margin sit low (P41); they were 0.72 and 0.04 when the match had no "none" examples.
+reaction = "embed"
+# 0.61 after the merge (P43): with Task 9's acknowledgement nod on addressed lines, 0.60
+# put the sample fixture at 92 gestures an hour, over the 90 ceiling.
+reaction_threshold = 0.61
+reaction_margin = 0.01
+mood_prototypes = "config/mood_prototypes.yaml"
 
 [speakers]
 enabled = true
@@ -51,3 +74,52 @@ expressiveness = 60
 curiosity = 50
 bravery = 55
 camera_enabled = false
+
+[gaze]
+# The GazeDirector (familiar_brain/gaze.py): eye contact only while Rocky is engaged, a
+# look-away after max_lock_s, and a look around the table the rest of the time. false
+# keeps the old policy, face tracking always on while awake. An addressed line keeps eye
+# contact and restarts the lock, as does Rocky starting a reply; only a line not said to
+# Rocky can start the look-away. A line with no bearing within speaker_glance_s of one
+# that placed a voice holds the head. look_hold_s: the conversation app's idle breathing
+# brings the head back to neutral a moment after a look, so after this long (and once
+# tracking lets go) the director takes the head to be at home again.
+enabled = true
+engage_s = 8.0
+max_lock_s = 6.0
+look_away_s = 2.0
+speaker_glance_s = 4.0
+min_hold_s = 3.0
+idle_shift_s = 20.0
+home = "front"
+look_hold_s = 3.0
+# Glance toward the voice: a background thread in the brain GETs the daemon's read-only
+# /api/state/doa on ROBOT_HOST every sound_direction_poll_s (familiar_brain/robot_link.py),
+# each GET giving up after sound_direction_timeout_s, and keeps the last angle heard with
+# speech. A turn never waits on it: it uses that angle when it is at most
+# sound_direction_max_age_s old, since the line's speaker has stopped by the time the turn
+# reaches the brain. Off when data/robot_caps.json says has_doa = false.
+use_sound_direction = true
+sound_direction_timeout_s = 0.15
+sound_direction_poll_s = 0.2
+sound_direction_max_age_s = 3.0
+# Who is at the table (familiar_brain/faces.py). At most every face_check_s, on a line not
+# said to Rocky, the brain asks for one camera frame of its own, matches it against the
+# faces enrolled on purpose and answers it with nothing: no speech, no LLM. Only while
+# [behavior] camera_enabled (Eyes Open) and someone is enrolled. Unknown faces are never
+# stored. The models come from scripts/fetch_face_models.py.
+face_check_s = 45.0
+face_threshold = 0.36
+face_models_dir = "data/models"
+# Enrol face: the next quiet line looks, but never sooner than face_retry_s after the last
+# look; an enrolment that has had no frame after face_enroll_timeout_s is dropped, as is a
+# waiting one when the eyes close.
+face_retry_s = 10.0
+face_enroll_timeout_s = 180.0
+
+[barge_in]
+# Read by scripts/run_s2s.py. Once Rocky has started a spoken reply, table talk cuts it off
+# only after the reply has spoken after_s seconds and the new speech has min_ms of active
+# audio, or at once when the live transcript names Rocky (the persona's name or an alias).
+after_s = 1.0
+min_ms = 700

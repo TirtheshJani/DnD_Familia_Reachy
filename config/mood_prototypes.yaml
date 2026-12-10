@@ -1,0 +1,145 @@
+# Example table lines per reaction mood, for the embedding mood match
+# (familiar_brain/mood_match.py, [motion] reaction = "embed" in config/brain.toml).
+#
+# Written from real lines of the 2026-11-26 session (data/sessions/20261126-191123-88fd8f.jsonl),
+# lightly trimmed, with every player and character name taken out. A line not spoken to
+# Rocky plays the mood whose closest example here is over [motion] reaction_threshold and
+# beats the next mood's closest by reaction_margin; otherwise it plays nothing. Keep 8 to
+# 12 short lines per mood, and only lines a listener would plainly react to.
+#
+# "none" is not a mood: it holds table talk that should play nothing (dice sums, turn
+# order, distances, skill checks, drinks, phones). It competes like a mood, so a line
+# closest to one of these plays nothing, and a mood must beat it by the margin. Its lines
+# come from reactions that misfired on the replay of the same session (deviation P41).
+#
+# After any edit, rerun `python scripts/embed_replay_fixture.py` so the liveliness test in
+# tests/test_replay.py has a vector for every line.
+
+amused:
+  - "Ha ha ha, that's the funniest thing I've heard all night."
+  - "That's a deep reference, I love it."
+  - "Oh my god, they hired the Blue Man Group for this party?"
+  - "We're not hassling the hawk. We'll hassle the hawk later."
+  - "Stop it, you're acting like a toddler."
+  - "I don't think it likes being called a pet."
+  - "He just rocketed himself through the water and I sat on his back."
+  - "Oh, he's flirting! Look at him blush."
+  - "He keeps forgetting he is wearing somebody else's face."
+  - "No more lettuce on your face this time."
+
+cheer:
+  - "Holy shit, he actually rolled well! Let's go!"
+  - "Let's go! Let's go! Let's go!"
+  - "I used my inspiration and it paid off!"
+  - "Get wrecked! That's what you get!"
+  - "It is now bloodied. I hit it really hard, guys."
+  - "It missed! Yes!"
+  - "You pull it off perfectly!"
+  - "Let's try fire on it! It seems to work!"
+  - "You did it! Let's go!"
+  - "Yay! It worked!"
+  - "We killed it! It is finally dead!"
+  - "It's down! We got it!"
+
+alarmed:
+  - "And that was when it was revealed she was hiding on this boat the whole time."
+  - "Someone just countered your spell, and nobody saw who cast it."
+  - "Wait, what? No!"
+  - "What? It's still standing after all that?"
+  - "You turn around, and all you see is a sigil. And you are gone."
+  - "No, this is my nemesis!"
+  - "But then it was found that her son was not dead."
+  - "He's gonna make two attacks on you. What?"
+  - "Oh my god, another one? Not again!"
+  - "No way. It was her all along."
+  - "Wait, he was working for them all along?"
+  - "It was a betrayal. He was a traitor all along."
+
+sad:
+  - "I was dead. I remember it, but I was dead."
+  - "Oh my god, it's one. You're dead again."
+  - "There was a death in the family and she was in mourning."
+  - "Please, somebody save me, I'm bleeding out."
+  - "Please don't kill me again."
+  - "She is going to die and we can't save her."
+  - "Your old mentor is dead. They hold his funeral tonight."
+  - "Missed opportunity. I still regret it."
+  - "You know what? This month has been difficult."
+  - "Probably from when the butcher killed me, but I don't remember."
+  - "He's gone. He didn't make it."
+  - "We lost her. She died, and we buried her."
+
+scared:
+  - "It grabs you like a claw, digs in, and pulls you into its talons."
+  - "It flies forward towards you and makes a big attack on you."
+  - "Its beak tears into you. Make a constitution save."
+  - "It has you grappled, and it is about to strike again."
+  - "Please don't hit the bird while I'm in its talons."
+  - "This is gonna be horrible. We're all going to die."
+  - "Oh no, we're in so much trouble."
+  - "We had just come across a night gaunt."
+  - "The giant eye looks down at you and doesn't give a damn."
+  - "Watch out, it is flying straight at you!"
+  - "A huge creature lands right in front of you and screeches."
+
+curious:
+  - "We discovered on the ship itself that there was this weird lunar sigil."
+  - "What is that symbol? Have I seen it before?"
+  - "What's that you're drawing?"
+  - "Is this the place the wind sprites were sent from too?"
+  - "He starts looking at the mechanisms in this robot, absolutely fascinated."
+  - "How did he die? How did you come back?"
+  - "Why are the two of them undercover at this party?"
+  - "Huh, that's strange. How is that even possible?"
+  - "Wait, what does it want with her?"
+  - "So would that mean it was cast by someone we can't see?"
+
+joyful:
+  - "We're rich! We're so rich!"
+  - "You open the chest and find a pile of treasure."
+  - "This is the best day ever!"
+  - "They're throwing a feast in your honor!"
+  - "I will say you have completed those shoes."
+  - "So it was like a gateway drug? Nice. I love that."
+  - "I win the whole pot!"
+  - "You're fully healed, plus the feast."
+  - "I can make jet boots. We got this. I believe in you."
+  - "You should be golden, you are totally fine."
+  - "He's so happy, like a kid on his birthday."
+
+angry:
+  - "I still don't trust her."
+  - "Why do you want to mess up my day?"
+  - "Oh, for fuck's sake."
+  - "Screw you, I hate this guy."
+  - "Are you kidding me right now?"
+  - "Shut up. Just shut up already."
+  - "It's a negative one modifier, dude!"
+  - "Oh, fuck off."
+  - "I'm gonna kill you all."
+  - "Hell no."
+
+none:
+  - "Uh and just go back to my drink."
+  - "We're gonna come back to you."
+  - "I need ten d fours."
+  - "Six times three is eighteen, plus your twenty seven, so forty five."
+  - "Twelve plus five, seventeen."
+  - "Alright, I'm gonna do this."
+  - "Do you want a drink from next door?"
+  - "Is it my turn? No, it's his turn next."
+  - "That's where we're gonna leave it for tonight."
+  - "I gotta roll my damage anyway."
+  - "It's over two hundred feet away, and the spell reaches two seventy."
+  - "Make an investigation check for me."
+  - "You said perception? Yes."
+  - "I need a performance check."
+  - "What's the range on that spell?"
+  - "Let me just pull up his picture."
+  - "Who wants to tell me what happened last time?"
+  - "I was playing that video game all weekend."
+  - "You have a bonus action, what would you like to do?"
+  - "It moves twenty five feet and gets pushed ten feet away."
+  - "Um, yeah, those two. Um."
+  - "It's not even in the right format on my phone, it's fine."
+  - "You're up on the roof, by the door."

@@ -138,3 +138,17 @@ def test_complete_refuses_a_reply_cut_off_at_max_tokens(fake):
         c.complete([{"role": "user", "content": "summarise"}], max_tokens=1200)
     fake.chat_replies.append("## Scenes\n- The crypt\n")
     assert c.complete([{"role": "user", "content": "summarise"}]) == "## Scenes\n- The crypt\n"
+
+
+def test_complete_runs_on_the_summary_slot_never_the_live_one(fake):
+    """Two requests pinned to one llama slot corrupt each other: a summary sharing slot 0
+    with a streamed tool-calling turn came back as dice talk or cut off at "##", and was
+    written to campaign-memory.md. The summariser gets a slot of its own."""
+    c = LLMClient(base_url=fake.base_url, classify_slot=1, classify_timeout_s=1.0)
+    fake.chat_replies.append("## Scenes\n- The crypt\n")
+    c.complete([{"role": "user", "content": "summarise"}])
+    assert fake.requests[-1]["body"]["id_slot"] == 2
+    c = LLMClient(base_url=fake.base_url, classify_slot=1, classify_timeout_s=1.0, summary_slot=5)
+    fake.chat_replies.append("## Scenes\n- The crypt\n")
+    c.complete([{"role": "user", "content": "summarise"}])
+    assert fake.requests[-1]["body"]["id_slot"] == 5

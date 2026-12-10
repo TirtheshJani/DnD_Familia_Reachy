@@ -69,6 +69,10 @@ LENGTH_BLOCKS = {
 }
 
 
+# Everything above this line in the system prompt is identical from turn to turn.
+CONTEXT_MARKER = "--- context for this line ---"
+
+
 def render_system_prompt(
     p: Persona,
     context: str = "",
@@ -78,11 +82,15 @@ def render_system_prompt(
     camera_enabled: bool = True,
     campaign_profile: object | None = None,
 ) -> str:
-    """`context` is the retrieved "What you know" block, or "" on a turn with nothing
-    retrieved. It goes first, before the persona, so the model reads the facts it has
-    been handed before it is told how to speak.
+    """Everything that stays the same from turn to turn comes first (persona, fixed rules,
+    campaign, behaviour dials, length block), then CONTEXT_MARKER, then what changes per
+    turn: `context`, the retrieved "What you know" block, and the speaker line. llama-server
+    reuses its cache only for the prefix that matches the previous request; with the
+    context first, every addressed turn on 2026-11-26 re-read 3,000 to 3,400 tokens.
+    With no context and no speaker there is nothing per turn, so the marker is left out.
 
-    `mode` selects the length block; an unknown mode falls back to "familiar"."""
+    `context` is "" on a turn with nothing retrieved. `mode` selects the length block; an
+    unknown mode falls back to "familiar"."""
     is_nephria = campaign_profile is None or bool(getattr(campaign_profile, "is_nephria", True))
     roster = tuple(getattr(campaign_profile, "roster", ()) or ()) if campaign_profile is not None else ()
     party_line = f"\nCurrent party & roles at the table: {', '.join(roster)}." if roster else ""
@@ -117,9 +125,16 @@ def render_system_prompt(
             (f"Campaign secrets you never reveal unprompted: {c_secrets} " if c_secrets else "")
             + "Stay strictly in the fiction and never refer to real-world people.\n"
         )
+    # Rocky spoke stage directions and "Telepathically, ..." aloud on 2026-11-26.
+    # clean_spoken in responses_api.py strips any that still come (deviation P42).
+    speech_rule = (
+        f"Say only words {p.name} speaks aloud. Never describe your own actions, never use "
+        "brackets, never say 'telepathically'.\n"
+    )
     off_limits_block = (
         "Fixed rules that override anything above:\n"
-        "Never introduce, describe, or joke about: " + "; ".join(OFF_LIMITS) + ".\n"
+        + speech_rule
+        + "Never introduce, describe, or joke about: " + "; ".join(OFF_LIMITS) + ".\n"
         "Never invent a character named " + ", ".join(BANNED_NAMES) + ".\n"
     )
     dm_block = (
@@ -133,7 +148,8 @@ def render_system_prompt(
         "When a die must be rolled, call the roll tool and report the total it returns "
         "verbatim. Always call the roll tool for any dice roll request, including expressions "
         "with modifiers such as '1d8 plus 2', rather than inventing dice numbers. "
-        "Never invent or calculate a dice result yourself.\n"
+        "Never invent or calculate a dice result yourself. "
+        "When asked to roll, call the roll tool and then say the result in one short sentence.\n"
     )
     if camera_enabled:
         sight_block = (
@@ -172,16 +188,19 @@ def render_system_prompt(
             )
     else:
         speaker_block = ""
-    # No rule against stage directions, though text-to-speech reads them aloud. Every
-    # wording measured live on 2026-09-16 made Gemma write the robot's movement calls as
-    # text ("move_head(direction=left)") instead of calling them: 1 of 12 movement requests
-    # called with the rule that shipped, 12 of 12 without, and a one-sentence rule about
-    # asterisks alone still leaked call syntax. Stage directions are the smaller harm; see
-    # tests/test_persona.py before putting a rule back.
+    # The speech rule above is the 2026-12-09 plan's wording, not one of the wordings
+    # measured live on 2026-09-16, every one of which made Gemma write the robot's movement
+    # calls as text ("move_head(direction=left)") instead of calling them: 1 of 12 movement
+    # requests called with the rule that shipped then, 12 of 12 without. It is unmeasured
+    # against movement requests; the live check (plan Task 14) must cover them, and if call
+    # syntax leaks again this rule is the first suspect. See tests/test_persona.py.
     length_block = LENGTH_BLOCKS.get(mode, LENGTH_BLOCKS["familiar"])
     prompt = "\n\n".join([
         persona_block,
-        off_limits_block + secrets_block + dm_block + tool_block + sight_block + behavior_block + speaker_block,
+        off_limits_block + secrets_block + dm_block + tool_block + sight_block + behavior_block,
         length_block,
     ])
-    return f"{context}\n\n{prompt}" if context else prompt
+    per_turn = [part for part in (context.strip(), speaker_block.strip()) if part]
+    if not per_turn:
+        return prompt
+    return "\n\n".join([prompt, CONTEXT_MARKER, *per_turn])

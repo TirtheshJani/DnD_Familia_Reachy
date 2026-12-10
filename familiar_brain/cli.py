@@ -50,9 +50,13 @@ def gate_report(session_path: Path, brain_log: Path) -> dict[str, Any]:
     missing = not log_path.exists()
     if not missing:
         for line in log_path.read_text(encoding="utf-8").splitlines():
+            # Lines carry a wall-clock prefix since app.LOG_FORMAT; the record is the JSON after it.
+            start = line.find("{")
             try:
-                rec = json.loads(line)
+                rec = json.loads(line[start:]) if start >= 0 else None
             except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
                 continue  # the brain log carries plain log lines beside the timing records
             if rec.get("decision") == "ADDRESSED" and rec.get("spoke"):
                 lat.append(float(rec["total_ms"]))

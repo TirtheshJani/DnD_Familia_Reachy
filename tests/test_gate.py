@@ -145,6 +145,7 @@ def rocky():
     "the rocky pass is steep",
     "the road is too rocky to cross",
     "a very rocky path",
+    "This is rocky terrain.",
 ])
 def test_rocky_the_adjective_is_not_a_naming(line):
     st, g, seen = rocky()
@@ -182,6 +183,36 @@ def test_rocky_spoken_to_or_about_is_a_naming(line):
     assert g.decide([line]) == Decision.ADDRESSED
     assert seen == [], "a naming never reaches the classifier"
     assert st.last_named_at == 0.0
+
+
+@pytest.mark.parametrize("line", [
+    "This is Rocky.",
+    "this is Rocky, my familiar",
+    "Meet Rocky.",
+    "Say hi, Rocky.",
+    "say hello Rocky",
+    "Rocky, say hi",
+    "Rocky say hello.",
+    # 2026-11-26, 19:42, ignored four times as the transcriber kept extending it.
+    "Sure. And he just like starts like looking at the mechanisms in this robot, like like "
+    "absolutely fascinated. Looks um like he is like a kid in a candy shop. I just introduced "
+    "my familiar for a little bit. This is Rocky. I made him in the Jade Halls.",
+])
+def test_introduction_is_addressed(line):
+    st, g, seen = rocky()
+    assert g.decide([line]) == Decision.ADDRESSED
+    assert seen == []
+    assert st.last_named_at == 0.0
+
+
+def test_misheard_name_from_real_session_is_addressed():
+    """2026-11-26, 19:42:54: "Rocky, say hi" was transcribed "Roggy say hi." and ignored."""
+    from pathlib import Path
+    from familiar_brain.lexicon import Lexicon
+
+    lex = Lexicon.load(Path(__file__).parent.parent / "config" / "lexicon.tsv")
+    _st, g, _seen = rocky()
+    assert g.decide([lex.correct("Roggy say hi.")]) == Decision.ADDRESSED
 
 
 def test_adjective_use_falls_through_to_an_open_window_without_renaming():

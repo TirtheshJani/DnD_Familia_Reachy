@@ -1,0 +1,140 @@
+2026-11-26 19:43:47,426 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=1472ms, active=1216ms, turn=turn_185 rev=8)
+2026-11-26 19:43:47,532 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: incomplete (p=0.375, 101.8ms); using 1200ms speculative reopen grace and delaying processing by 600ms
+2026-11-26 19:43:47,605 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,606 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,607 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,669 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,670 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,671 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,672 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,672 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,672 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,743 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,744 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,744 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,745 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,745 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,746 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,805 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,806 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,806 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,808 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:47,808 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: discarding segment=384ms active=128ms (active_min=384ms, segment_max=infms)
+2026-11-26 19:43:48,136 - [pipeline 0] speech_to_speech.STT.base_stt_handler - INFO - ParakeetTDTSTTHandler: STT input gate waited 0.600s for turn=turn_185 rev=8 mode=final latest=True age=0.600s queue=0
+2026-11-26 19:43:48,141 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT start turn=turn_185 rev=8 audio=10.716s age=0.606s
+2026-11-26 19:43:48,343 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT done turn=turn_185 rev=8 total=0.206s lock_scope=0.201s inference=0.201s chars=94
+USER: Twelve plus five, seventeen. Mr. Boom Boom with his negative modifiers. 
+Man, spoil. And Rocky.
+Language: en
+2026-11-26 19:43:48,347 - [pipeline 0] speech_to_speech.baseHandler - INFO - ParakeetTDTSTTHandler: 0.210 s
+2026-11-26 19:43:48,348 - [pipeline 0] speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=94
+2026-11-26 19:43:48,574 - [pipeline 0] httpx - INFO - HTTP Request: POST http://127.0.0.1:8090/v1/responses "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:46492 - "GET /v1/pool HTTP/1.1" 200 OK
+2026-11-26 19:43:48,701 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,701 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,703 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,756 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,756 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,757 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,760 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,761 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,762 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,816 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,817 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,817 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,818 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,818 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,819 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,895 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,898 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,899 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,908 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,908 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,909 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,958 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,960 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,962 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,972 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,973 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:48,974 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:49,019 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:49,022 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:49,025 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:49,033 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:49,036 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:49,038 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:49,092 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:49,094 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:49,096 - [pipeline 0] run_s2s - INFO - VAD: capping turn turn_185 (revision=8 >= 8); starting fresh turn
+2026-11-26 19:43:49,097 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=384ms, min=384ms, segment=384ms, turn=turn_186 rev=0)
+2026-11-26 19:43:49,104 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: speech during pending response: cancelled, queue flushed
+Live: Rocky.
+2026-11-26 19:43:49,492 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet progressive STT timing turn=turn_186 rev=0 audio=0.884s age=0.001s lock_scope=0.392s inference=0.392s chars=6
+2026-11-26 19:43:49,494 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - ParakeetSTT-Progressive: compute lock released after holding 0.39s
+Live: Rocky, can you roll it?
+Live: Rocky, can you roll the dice?
+2026-11-26 19:43:50,326 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=2132ms, active=1504ms, turn=turn_186 rev=0)
+2026-11-26 19:43:50,418 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: complete (p=0.972, 88.4ms); using 800ms speculative reopen grace
+2026-11-26 19:43:50,419 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT start turn=turn_186 rev=0 audio=2.132s age=0.001s
+2026-11-26 19:43:50,527 - [pipeline 0] speech_to_speech.LLM.base_openai_compatible_language_model - INFO - LLM generation cancelled (interruption)
+2026-11-26 19:43:50,533 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: stale response complete, listening re-enabled
+2026-11-26 19:43:50,572 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT done turn=turn_186 rev=0 total=0.153s lock_scope=0.151s inference=0.151s chars=29
+USER: Rocky, can you roll the dice?
+Language: en
+2026-11-26 19:43:50,577 - [pipeline 0] speech_to_speech.baseHandler - INFO - ParakeetTDTSTTHandler: 0.157 s
+2026-11-26 19:43:50,578 - [pipeline 0] speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=29
+2026-11-26 19:43:50,722 - [pipeline 0] httpx - INFO - HTTP Request: POST http://127.0.0.1:8090/v1/responses "HTTP/1.1 200 OK"
+2026-11-26 19:43:51,903 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: pending reopen candidate for speculative turn turn_186 revision 1
+2026-11-26 19:43:52,033 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: reopened speculative turn turn_186 revision 1
+2026-11-26 19:43:52,034 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=192ms, min=192ms, segment=192ms, turn=turn_186 rev=1)
+2026-11-26 19:43:52,040 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: speech during pending response: cancelled, queue flushed
+2026-11-26 19:43:52,162 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=788ms, active=192ms, turn=turn_186 rev=1)
+Live: Rocky, can you roll the dice?
+2026-11-26 19:43:52,304 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: complete (p=0.987, 140.7ms); using 800ms speculative reopen grace
+2026-11-26 19:43:52,306 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT start turn=turn_186 rev=1 audio=2.920s age=0.000s
+2026-11-26 19:43:52,446 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT done turn=turn_186 rev=1 total=0.140s lock_scope=0.139s inference=0.139s chars=29
+USER: Rocky, can you roll the dice?
+Language: en
+2026-11-26 19:43:52,450 - [pipeline 0] speech_to_speech.baseHandler - INFO - ParakeetTDTSTTHandler: 0.144 s
+2026-11-26 19:43:52,450 - [pipeline 0] speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=29
+2026-11-26 19:43:52,517 - [pipeline 0] speech_to_speech.LLM.base_openai_compatible_language_model - INFO - LLM generation cancelled (interruption)
+2026-11-26 19:43:52,534 - [pipeline 0] speech_to_speech.api.openai_realtime.service - INFO - Ignoring stale response_generation_done for turn=turn_186 rev=0
+2026-11-26 19:43:52,536 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: stale response lifecycle cleaned up
+2026-11-26 19:43:52,661 - [pipeline 0] httpx - INFO - HTTP Request: POST http://127.0.0.1:8090/v1/responses "HTTP/1.1 200 OK"
+2026-11-26 19:43:53,109 - [pipeline 0] speech_to_speech.baseHandler - INFO - ResponsesApiModelHandler: 0.588 s
+2026-11-26 19:43:53,111 - [pipeline 0] speech_to_speech.LLM.base_openai_compatible_language_model - INFO - Tools: chars=2
+ASSISTANT: I can certainly roll for myself if the DM requires it.
+INFO:     127.0.0.1:48460 - "GET /v1/pool HTTP/1.1" 200 OK
+2026-11-26 19:43:53,788 - [pipeline 0] speech_to_speech.api.openai_realtime.service - INFO - Token usage (response): input=3220, output=13
+2026-11-26 19:43:53,791 - [pipeline 0] speech_to_speech.api.openai_realtime.handlers.response - INFO - Response done (status=completed) — this response: input_tokens=3220, output_tokens=13, audio=13.64s | cumulative: input_tokens=27731, output_tokens=124, audio=2222.78s
+2026-11-26 19:43:53,793 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: response complete, listening re-enabled
+INFO:     127.0.0.1:48470 - "GET /v1/pool HTTP/1.1" 200 OK
+2026-11-26 19:43:58,874 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: discarding segment=724ms active=128ms (active_min=384ms, segment_max=infms)
+2026-11-26 19:43:59,582 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=384ms, min=384ms, segment=384ms, turn=turn_187 rev=0)
+Live: Yes.
+Live: Yes.
+2026-11-26 19:44:01,047 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=2176ms, active=1728ms, turn=turn_187 rev=0)
+2026-11-26 19:44:01,219 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: complete (p=0.772, 169.7ms); using 800ms speculative reopen grace
+2026-11-26 19:44:01,222 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT start turn=turn_187 rev=0 audio=2.176s age=0.002s
+2026-11-26 19:44:01,297 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: pending reopen candidate for speculative turn turn_187 revision 1
+2026-11-26 19:44:01,416 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT done turn=turn_187 rev=0 total=0.195s lock_scope=0.192s inference=0.191s chars=24
+USER: Yes, the DM requires it.
+Language: en
+2026-11-26 19:44:01,439 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: reopened speculative turn turn_187 revision 1
+2026-11-26 19:44:01,439 - [pipeline 0] speech_to_speech.STT.base_stt_handler - INFO - ParakeetTDTSTTHandler: dropping stale STT output for turn=turn_187 rev=0 age=0.000s
+2026-11-26 19:44:01,440 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=192ms, min=192ms, segment=192ms, turn=turn_187 rev=1)
+Live: Yes, the DM requires it.
+Live: Yes, the DM requires it.
+2026-11-26 19:44:02,396 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=1344ms, active=1024ms, turn=turn_187 rev=1)
+2026-11-26 19:44:02,500 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: complete (p=0.973, 103.1ms); using 800ms speculative reopen grace
+2026-11-26 19:44:02,501 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT start turn=turn_187 rev=1 audio=3.520s age=0.000s
+2026-11-26 19:44:02,681 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT done turn=turn_187 rev=1 total=0.180s lock_scope=0.178s inference=0.178s chars=45
+USER: Yes, the DM requires it. Can you roll a dice?
+Language: en
+2026-11-26 19:44:02,686 - [pipeline 0] speech_to_speech.baseHandler - INFO - ParakeetTDTSTTHandler: 0.185 s
+2026-11-26 19:44:02,688 - [pipeline 0] speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=45
+2026-11-26 19:44:02,748 - [pipeline 0] httpx - INFO - HTTP Request: POST http://127.0.0.1:8090/v1/responses "HTTP/1.1 200 OK"
+2026-11-26 19:44:03,302 - [pipeline 0] speech_to_speech.baseHandler - INFO - ResponsesApiModelHandler: 0.605 s
+2026-11-26 19:44:03,305 - [pipeline 0] speech_to_speech.LLM.base_openai_compatible_language_model - INFO - Tools: chars=215
+2026-11-26 19:44:03,314 - [pipeline 0] speech_to_speech.api.openai_realtime.handlers.response - INFO - Response done (status=completed) — this response: input_tokens=0, output_tokens=0, audio=3.52s | cumulative: input_tokens=27731, output_tokens=124, audio=2226.30s
+2026-11-26 19:44:03,328 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: response complete, listening re-enabled

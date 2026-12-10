@@ -336,3 +336,18 @@ def test_stack_not_live_when_s2s_pool_stuck(tmp_path: Path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_every_persona_gesture_has_its_own_native_move():
+    """The native app plays only moves in EMOTION_LIBRARY; an unknown name silently became
+    attentive1. Every play_emotion the persona sends must map to its own entry (the nod
+    'ack: play_emotion:yes_understanding' came from the official app's names)."""
+    import re
+    names: set[str] = set()
+    for p in (REPO_ROOT / "config" / "persona.example.yaml", REPO_ROOT / "config" / "persona.yaml"):
+        if p.exists():
+            names |= set(re.findall(r"play_emotion:([a-z_]+)", p.read_text(encoding="utf-8")))
+    assert "yes_understanding" in names
+    missing = sorted(n for n in names if n not in EMOTION_LIBRARY and n not in ALL_VALID_MOVES)
+    assert not missing, f"persona gestures with no native move: {missing}"
+    assert resolve_emotion_move("yes_understanding") in {"yes1", "understanding1"}

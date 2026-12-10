@@ -29,6 +29,7 @@ from tests.e2e.test_tier1_happy_paths import (
     _run_sdk_probe,
     _setup_start_all_stubs,
     _start_all_cmd,
+    _start_all_repo,
 )
 
 pytestmark = [pytest.mark.e2e, pytest.mark.t2]
@@ -46,7 +47,7 @@ def test_t2_f01_1_start_all_exits_nonzero_when_llama_dies_immediately(tmp_path: 
     env["STARTUP_TIMEOUT_S"] = "2"
     proc = subprocess.run(
         _start_all_cmd("--skip-robot"),
-        cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=12,
+        cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=12,
     )
     assert proc.returncode != 0
 
@@ -59,7 +60,7 @@ def test_t2_f01_2_start_all_exits_nonzero_when_s2s_pool_never_ready(tmp_path: Pa
     env["STARTUP_TIMEOUT_S"] = "2"
     proc = subprocess.run(
         _start_all_cmd("--skip-robot"),
-        cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=12,
+        cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=12,
     )
     assert proc.returncode != 0
 
@@ -83,7 +84,7 @@ def test_t2_f01_4_skip_robot_env_var_bypasses_robot_connect(tmp_path: Path):
     env["SKIP_ROBOT"] = "1"
     proc = subprocess.run(
         _start_all_cmd(),
-        cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=12,
+        cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=12,
     )
     trace = trace_file.read_text(encoding="utf-8") if trace_file.exists() else ""
     assert "robot_connect.py" not in trace
@@ -98,7 +99,7 @@ def test_t2_f01_5_start_all_fails_when_robot_connect_fails(tmp_path: Path):
     env["SKIP_ROBOT"] = "0"
     proc = subprocess.run(
         _start_all_cmd(),
-        cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=12,
+        cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=12,
     )
     assert proc.returncode != 0
 
@@ -777,7 +778,7 @@ def test_t2_f12_3_purge_ended_session_leaves_no_orphans_in_list_or_recall(e2e_st
     sid = e2e_stack.client.start_session().json()["session"]
     e2e_stack.client.note("Unique obsidian lighthouse fact.")
     e2e_stack.llm.queue_chat("## Scenes\n- Obsidian lighthouse.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- Obsidian lighthouse.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Obsidian lighthouse.\n")
     e2e_stack.client.end_session()
     time.sleep(0.2)
     assert e2e_stack.client.purge_session(sid).json()["purged"] is True
@@ -845,7 +846,7 @@ def test_t2_f13_4_repeated_checkpoints_update_cleanly_without_duplicate_chunks(e
     counts: list[int] = []
     for _ in range(2):
         e2e_stack.llm.queue_chat("## Scenes\n- Ambergris lantern lit.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-        e2e_stack.llm.queue_chat("# Memory\n- Ambergris lantern lit.\n")
+        e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Ambergris lantern lit.\n")
         assert e2e_stack.client.checkpoint(force=True).status_code == 200
         conn = sqlite3.connect(str(e2e_stack.db_path))
         counts.append(
@@ -866,7 +867,7 @@ def test_t2_f13_5_checkpoint_scrubs_real_player_names_from_summary_and_campaign_
     e2e_stack.llm.queue_chat(
         "## Scenes\n- Found the silver key.\n- TJ laughed about pizza.\n## NPCs met\n- none\n## Decisions\n- none\n## Loot\n- Silver key.\n## Open threads\n- none\n## Memorable lines\n- none\n"
     )
-    e2e_stack.llm.queue_chat("# Memory\n- Found the silver key.\n- James ordered snacks.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Found the silver key.\n- James ordered snacks.\n")
     r = e2e_stack.client.checkpoint(force=True)
     assert r.status_code == 200
     cp_path = r.json().get("summary_path")

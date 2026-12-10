@@ -29,8 +29,9 @@ gestures:
 """
 
 
-@pytest.fixture
-def env(tmp_path: Path, monkeypatch):
+def _build(tmp_path: Path, monkeypatch, extra: str = ""):
+    """The app on a fake LLM; `extra` is appended to its brain.toml. No [gaze] section is
+    the old always-on tracking (familiar_brain/config.py Gaze)."""
     fake = FakeLLM()
     monkeypatch.setattr(indexing, "open_store", lambda cfg: Store(tmp_path / "k.db", embedder=FakeEmbedder()))
     persona = tmp_path / "persona.yaml"; persona.write_text(PERSONA)
@@ -60,12 +61,34 @@ retention_days = 7
 min_gesture_gap_s = 0
 reaction_gap_s = 0
 llm_reaction = true
-""")
+""" + extra)
     app = create_app(cfg)
     app.config["TESTING"] = True
-    yield app.test_client(), fake, tmp_path, app
+    return app.test_client(), fake, tmp_path, app
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch):
+    client, fake, tmp_path, app = _build(tmp_path, monkeypatch)
+    yield client, fake, tmp_path, app
     app.extensions["close"]()
     fake.close()
+
+
+@pytest.fixture
+def make_env(tmp_path: Path, monkeypatch):
+    """Like env, with extra brain.toml text."""
+    made = []
+
+    def make(extra: str):
+        built = _build(tmp_path, monkeypatch, extra)
+        made.append(built)
+        return built
+
+    yield make
+    for _, fake, _, app in made:
+        app.extensions["close"]()
+        fake.close()
 
 
 def _calls(resp) -> list[tuple[str, dict]]:
@@ -207,12 +230,13 @@ def test_mode_api_and_phrase_change_the_length_block_sent_upstream(env):
 
 # --- review notes and gaps found reading the code ---
 
-def test_a_plain_addressed_reply_makes_no_mood_call_and_plays_no_emotion(env):
-    """Live, the mood call timed out on 11 of 11 addressed turns and fell back to attentive,
-    whose 4.28 s move played over the start of every reply."""
+def test_a_plain_addressed_reply_makes_no_mood_call_and_nods(env):
+    """Live, the mood call timed out on 11 of 11 addressed turns, so there is still no mood
+    call. Plan 2026-12-09 Task 9: the turn nods with the ack gesture (this persona has
+    none, so its attentive one) on the same turn tracking comes on, before the words."""
     client, fake, _, _ = env
     resp = _say(client, "Rocky, and the docks?")
-    assert _calls(resp) == [("head_tracking", {"enabled": True})]
+    assert _calls(resp) == [("head_tracking", {"enabled": True}), ("play_emotion", {"emotion": "attentive"})]
     assert _chat_calls(fake) == [] and "response.output_text.delta" in _types(resp)
 
 
@@ -321,13 +345,13 @@ def test_a_victory_shouted_at_the_table_plays_success_without_a_reaction_call(en
     assert len(fake.requests) - before == 1     # the gate only: a rule hit skips the call
 
 
-def test_a_greeting_to_rocky_waves_but_a_request_after_hey_does_not(env):
+def test_a_greeting_to_rocky_waves_but_a_request_after_hey_only_nods(env):
     client, fake, _, _ = env
     _wake(client, fake)
     resp = _say(client, "Good evening, Rocky!")
     assert _calls(resp) == [("play_emotion", {"emotion": "welcoming"})]
     assert "response.output_text.delta" in _types(resp)
-    assert _calls(_say(client, "Hey Rocky, roll me a d20")) == []
+    assert _calls(_say(client, "Hey Rocky, roll me a d20")) == [("play_emotion", {"emotion": "attentive"})]
 
 
 def test_an_ambient_line_the_reaction_call_answers_none_still_idles(env):
@@ -338,3 +362,135 @@ def test_an_ambient_line_the_reaction_call_answers_none_still_idles(env):
     fake.chat_replies.append("none")
     resp = _say(client, "You descend into the cistern. Water drips somewhere in the dark.")
     assert _calls(resp) == [("idle_do_nothing", {})]
+
+
+# --- gaze (plan of 2026-12-09, Task 3) ---
+
+GAZE_ON = "[gaze]\nenabled = true\n"
+
+
+def test_ignored_line_can_carry_a_glance(make_env):
+    """With the GazeDirector a line nobody said to Rocky no longer switches the tracker on;
+    it can carry a look around instead, sent as the turn's only tool call, not an idle."""
+    client, fake, _, app = make_env(GAZE_ON)
+    fake.chat_replies.append("IGNORE")
+    resp = _say(client, "the door creaks")
+    calls = _calls(resp)
+    assert len(calls) == 1 and calls[0][0] == "move_head"
+    assert calls[0][1]["direction"] in ("left", "right")
+    assert "response.output_text.delta" not in _types(resp)
+    assert app.extensions["brain_state"].tracking is False
+
+
+def test_addressed_line_turns_tracking_on_with_gaze(make_env):
+    client, fake, _, app = make_env(GAZE_ON)
+    resp = _say(client, "Rocky, what do you make of him?")
+    assert _calls(resp) == [TRACK_ON, ("play_emotion", {"emotion": "thinking"})]
+    assert app.extensions["brain_state"].tracking is True
+
+
+def test_muted_turns_carry_no_gaze_and_no_reaction(make_env):
+    client, fake, _, app = make_env(GAZE_ON)
+    assert TRACK_ON in _calls(_say(client, "Rocky, hello"))
+    client.post("/api/mute")
+    assert _calls(_say(client, "moving on")) == [TRACK_OFF, ("play_emotion", {"emotion": "sleepy"})]
+    for text in ("Natural twenty!", "Rocky, look at me", "the door creaks"):
+        assert _calls(_say(client, text)) == [("idle_do_nothing", {})]
+    assert app.extensions["brain_state"].tracking is False
+
+
+def test_gaze_disabled_keeps_always_on(make_env):
+    """[gaze] enabled = false is the old policy exactly: tracking on from the first line,
+    whoever it was said to, never toggled again but by a mute, and no move_head."""
+    client, fake, _, app = make_env("[gaze]\nenabled = false\n")
+    fake.chat_replies.append("IGNORE")
+    assert _calls(_say(client, "the door creaks")) == [TRACK_ON]
+    # No tracking toggle and no move_head; the only item is Task 9's acknowledgement nod.
+    assert _calls(_say(client, "Rocky, and the docks?")) == [("play_emotion", {"emotion": "attentive"})]
+    bs = app.extensions["brain_state"]
+    bs.last_named_at -= 60; bs.last_spoke_at = (bs.last_spoke_at or 0) - 60
+    fake.chat_replies.append("IGNORE")
+    assert _calls(_say(client, "moving on")) == [("idle_do_nothing", {})]
+    client.post("/api/mute")
+    assert _calls(_say(client, "still here")) == [TRACK_OFF, ("play_emotion", {"emotion": "sleepy"})]
+    client.post("/api/unmute")
+    fake.chat_replies.append("IGNORE")
+    assert _calls(_say(client, "back again")) == [TRACK_ON, ("play_emotion", {"emotion": "welcoming"})]
+
+
+def _turn(client, items):
+    resp = client.post("/v1/responses", json={"model": "familiar", "stream": True, "tools": [],
+                                              "input": items})
+    resp.get_data()
+    return resp
+
+
+SYSTEM = {"role": "system", "content": "You are in a spoken conversation."}
+
+
+def test_a_revised_quiet_line_carries_the_look_its_dropped_version_took(make_env):
+    """speech-to-speech drops the superseded version's tool calls, look included. The
+    revision must send the same look, not a bare idle because the director thinks the head
+    already moved."""
+    client, fake, _, app = make_env(GAZE_ON)
+    fake.chat_replies.append("IGNORE")
+    first = _calls(_turn(client, [SYSTEM, {"role": "user", "content": "the door creaks"}]))
+    assert len(first) == 1 and first[0][0] == "move_head"
+    fake.chat_replies.append("IGNORE")
+    revised = _calls(_turn(client, [SYSTEM, {"role": "user", "content": "the door groans"}]))
+    assert revised == first
+
+
+def test_the_reply_restarts_the_directors_lock_at_its_first_word(make_env, monkeypatch):
+    """Rocky starting to talk restarts the lock and the engage window, from the request's
+    stream, once per reply, and only on a reply that speaks."""
+    from familiar_brain.gaze import GazeDirector
+
+    started = []
+    monkeypatch.setattr(GazeDirector, "on_reply_start", lambda self: started.append(self))
+    client, fake, _, app = make_env(GAZE_ON)
+    fake.chat_replies.append("IGNORE")
+    _say(client, "the door creaks")
+    assert started == []
+    fake.responses_events.append([{"type": "response.output_text.delta", "delta": "Two "},
+                                  {"type": "response.output_text.delta", "delta": "coppers."},
+                                  {"type": "response.completed", "response": {"output": []}}])
+    resp = _say(client, "Rocky, what does it cost?")
+    assert "response.output_text.delta" in _types(resp)
+    assert len(started) == 1
+
+
+@pytest.mark.parametrize("wake", ["unmute", "deep_night"])
+def test_waking_resends_the_tracking_the_director_wants(make_env, wake):
+    """The native robot client switches its face tracker on by itself when it wakes, and
+    toggles go out only on a change. After a wake the brain no longer knows the tracker's
+    state, so the next turn sends the director's wanted toggle (here off) again."""
+    client, fake, _, app = make_env(GAZE_ON)
+    assert TRACK_ON in _calls(_say(client, "Rocky, hello"))
+    if wake == "unmute":
+        client.post("/api/mute")
+    else:
+        client.post("/api/deep_night", json={"asleep": True})
+    fake.chat_replies.append("IGNORE")
+    assert _calls(_say(client, "moving on")) == [TRACK_OFF, ("play_emotion", {"emotion": "sleepy"})]
+    if wake == "unmute":
+        client.post("/api/unmute")
+    else:
+        client.post("/api/deep_night", json={"asleep": False})
+    assert app.extensions["brain_state"].tracking is None
+    fake.chat_replies.append("IGNORE")
+    calls = _calls(_say(client, "back again"))
+    assert calls[0] == TRACK_OFF
+    assert calls[-1] == ("play_emotion", {"emotion": "welcoming"})
+    assert app.extensions["brain_state"].tracking is False
+
+
+def test_a_spoken_wake_resends_the_tracking_the_director_wants(make_env):
+    client, fake, _, app = make_env(GAZE_ON)
+    assert TRACK_ON in _calls(_say(client, "Rocky, hello"))
+    fake.chat_replies.append("IGNORE")
+    assert _calls(_say(client, "Deep night falls")) == [TRACK_OFF, ("play_emotion", {"emotion": "sleepy"})]
+    fake.chat_replies.append("IGNORE")
+    calls = _calls(_say(client, "Good morning everyone"))
+    assert calls[0] == TRACK_OFF
+    assert ("play_emotion", {"emotion": "welcoming"}) in calls

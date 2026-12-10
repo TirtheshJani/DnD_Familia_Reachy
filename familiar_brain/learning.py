@@ -260,6 +260,6 @@ def learn_command(args) -> None:
     store = indexing.open_store(cfg)
     llm = LLMClient(base_url=cfg.upstream.base_url, classify_slot=cfg.upstream.classify_slot,
                     classify_timeout_s=cfg.upstream.classify_timeout_s,
-                    generate_slot=cfg.upstream.generate_slot)
+                    summary_slot=cfg.upstream.summary_slot)
     if learn_all(cfg.paths.sessions_dir, store=store, llm=llm, players_path=cfg.paths.players):
         raise SystemExit(1)

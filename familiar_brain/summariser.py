@@ -133,11 +133,11 @@ class Purged(Exception):
     """The session was purged while it was being summarised. The result is dropped."""
 
 
-# The most transcript one call is sent. llama-server runs -np 2 -c 32768, so a slot holds
-# about 16k tokens. At the usual estimate of 4 characters a token this is 6k tokens; with
+# The most transcript one call is sent. llama-server runs -np 3 -c 36864, so a slot holds
+# 12288 tokens. At the usual estimate of 4 characters a token this is 6k tokens; with
 # the prompt (about 150) and the reply (max_tokens 1200) a call needs about 7.4k, and
 # still under 9.5k if the transcript tokenises as badly as 3 characters a token (names,
-# misheard words). That keeps every call well under 12k with room to spare in the slot.
+# misheard words). That keeps every call under the slot's 12288 with room to spare.
 # A four hour session is about 115k characters de-duplicated (the 21 minutes logged on
 # 2026-09-16 were 10067), so about five windows; a session that fits takes one call.
 WINDOW_CHARS = 24_000
@@ -193,10 +193,20 @@ def windows(texts: list[str], cap: int = WINDOW_CHARS) -> list[str]:
     return out
 
 
+# Chat-template and tool-call markup: Gemma 4 turn and tool tokens ("<|turn>", "<|tool_call>",
+# "<tool_call|>", the '<|"|>' string quote), the older "<start_of_turn>" and "<end_of_turn>",
+# and a bare call ("call:roll", "roll{expression:"). None of it belongs in a summary. It came
+# back when a summary shared a llama-server slot with a streamed tool-calling turn
+# (reproduced 2026-12-10): campaign-memory.md held '## Story so roll{expression:<|"|>1d20...'.
+_MARKUP = re.compile(r"<\||\|>|</?(?:start|end)_of_turn>|\bcall:[A-Za-z_]|\b[A-Za-z_]+\{[A-Za-z_]+:")
+
+
 def ask(llm, prompt: str, content: str, *, players: list[str], what: str, max_tokens: int = 1200,
         stop: Callable[[], bool] | None = None) -> str:
     """One memory-writing call, scrubbed. An empty reply is a failure like a timeout: an
-    empty file would mark the session learnt and catch-up would never offer it again.
+    empty file would mark the session learnt and catch-up would never offer it again. So is
+    a reply carrying chat-template or tool-call markup (_MARKUP): it is another turn's
+    output, not a summary.
 
     `stop` is asked first and raises Paused if a session has started: a long session is
     several calls, each up to 1200 tokens on the GPU the table's replies wait for."""
@@ -206,6 +216,8 @@ def ask(llm, prompt: str, content: str, *, players: list[str], what: str, max_to
                       max_tokens=max_tokens)
     if not md or not md.strip():
         raise ValueError(f"the model returned nothing for {what}")
+    if _MARKUP.search(md):
+        raise ValueError(f"the model returned chat-template or tool-call markup for {what}, not a summary")
     md, dropped = scrub_players(md, players=players)
     if dropped:
         log.warning("summariser dropped %d line(s) naming players from %s", dropped, what)

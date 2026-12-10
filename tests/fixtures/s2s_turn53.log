@@ -1,0 +1,120 @@
+2026-11-26 19:05:10,106 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=820ms, active=224ms, turn=turn_52 rev=5)
+2026-11-26 19:05:10,223 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: incomplete (p=0.029, 113.7ms); using 1200ms speculative reopen grace and delaying processing by 600ms
+Live: I'm almost ready. That's okay. I'm still getting my shuffled up. I just um
+I'm still
+2026-11-26 19:05:10,252 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet progressive STT timing turn=turn_52 rev=5 audio=7.420s age=0.001s lock_scope=0.261s inference=0.261s chars=84
+2026-11-26 19:05:10,253 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - ParakeetSTT-Progressive: compute lock released after holding 0.26s
+2026-11-26 19:05:10,415 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: pending reopen candidate for speculative turn turn_52 revision 6
+2026-11-26 19:05:10,575 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: reopened speculative turn turn_52 revision 6
+2026-11-26 19:05:10,575 - [pipeline 0] speech_to_speech.STT.base_stt_handler - INFO - ParakeetTDTSTTHandler: STT input gate waited 0.322s for turn=turn_52 rev=5 mode=final latest=False age=0.351s queue=0
+2026-11-26 19:05:10,576 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=192ms, min=192ms, segment=192ms, turn=turn_52 rev=6)
+2026-11-26 19:05:10,576 - [pipeline 0] speech_to_speech.STT.base_stt_handler - INFO - ParakeetTDTSTTHandler: dropping stale STT input for turn=turn_52 rev=5 age=0.352s
+Live: I'm almost ready. That's okay. I'm still getting my shuffled up. I just um
+I'm still stuck.
+Live: I'm almost ready. That's okay. You know. I'm still getting my shuffled up.
+I just um I'm still stuck in the back. I used my iPad.
+Live: I'm almost ready. That's okay. I'm still getting my shelf pulled up. I 
+just um I'm still stuck in the case. I used my iPad for rehearsal.
+2026-11-26 19:05:12,034 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet progressive STT timing turn=turn_52 rev=6 audio=9.084s age=0.000s lock_scope=0.377s inference=0.377s chars=137
+2026-11-26 19:05:12,036 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - ParakeetSTT-Progressive: compute lock released after holding 0.38s
+Live: I'm almost ready. That's okay. I'm still getting my shelf pulled up. I 
+just um I'm still stuck in the case. I used my iPad for rehearsal too, so I'm 
+like
+2026-11-26 19:05:12,553 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet progressive STT timing turn=turn_52 rev=6 audio=9.660s age=0.003s lock_scope=0.338s inference=0.338s chars=153
+2026-11-26 19:05:12,554 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - ParakeetSTT-Progressive: compute lock released after holding 0.34s
+Live: I'm almost ready. That's okay. I'm still getting my shelf pulled up. I 
+just um I'm still stuck in the case. I use my iPad for rehearsal too, so I'm 
+like logged into it
+2026-11-26 19:05:13,038 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet progressive STT timing turn=turn_52 rev=6 audio=10.172s age=0.004s lock_scope=0.302s inference=0.302s chars=167
+2026-11-26 19:05:13,039 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - ParakeetSTT-Progressive: compute lock released after holding 0.30s
+INFO:     127.0.0.1:48584 - "GET /v1/pool HTTP/1.1" 200 OK
+Live: I'm almost ready. That's okay. I use my iPad for rehearsal too, so I'm 
+like logged into a completely different
+2026-11-26 19:05:13,502 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet progressive STT timing turn=turn_52 rev=6 audio=10.684s age=0.002s lock_scope=0.252s inference=0.252s chars=110
+2026-11-26 19:05:13,504 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - ParakeetSTT-Progressive: compute lock released after holding 0.25s
+2026-11-26 19:05:13,637 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=3552ms, active=3168ms, turn=turn_52 rev=6)
+2026-11-26 19:05:13,773 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: complete (p=0.743, 131.4ms); using 800ms speculative reopen grace
+2026-11-26 19:05:13,779 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT start turn=turn_52 rev=6 audio=11.100s age=0.001s
+2026-11-26 19:05:14,059 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - ParakeetSTT-Final: compute lock released after holding 0.28s
+2026-11-26 19:05:14,062 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT done turn=turn_52 rev=6 total=0.283s lock_scope=0.279s inference=0.279s chars=111
+USER: I'm almost ready. That's okay. I used my iPad for rehearsal too, so I'm 
+like logged into a completely different
+Language: en
+2026-11-26 19:05:14,067 - [pipeline 0] speech_to_speech.baseHandler - INFO - ParakeetTDTSTTHandler: 0.288 s
+2026-11-26 19:05:14,067 - [pipeline 0] speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=111
+2026-11-26 19:05:14,120 - [pipeline 0] httpx - INFO - HTTP Request: POST http://127.0.0.1:8090/v1/responses "HTTP/1.1 200 OK"
+2026-11-26 19:05:14,579 - [pipeline 0] speech_to_speech.baseHandler - INFO - ResponsesApiModelHandler: 0.508 s
+2026-11-26 19:05:14,588 - [pipeline 0] speech_to_speech.LLM.base_openai_compatible_language_model - INFO - Tools: chars=215
+2026-11-26 19:05:14,602 - [pipeline 0] speech_to_speech.api.openai_realtime.handlers.response - INFO - Response done (status=completed) — this response: input_tokens=0, output_tokens=0, audio=11.10s | cumulative: input_tokens=0, output_tokens=0, audio=464.82s
+2026-11-26 19:05:14,615 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: response complete, listening re-enabled
+2026-11-26 19:05:14,653 - httpx - INFO - HTTP Request: POST http://127.0.0.1:8090/v1/responses "HTTP/1.1 200 OK"
+2026-11-26 19:05:14,666 - [pipeline 0] speech_to_speech.LLM.base_openai_compatible_language_model - INFO - Tools: chars=2
+2026-11-26 19:05:14,693 - httpx - INFO - HTTP Request: POST http://127.0.0.1:8090/v1/responses "HTTP/1.1 200 OK"
+2026-11-26 19:05:14,702 - [pipeline 0] speech_to_speech.LLM.base_openai_compatible_language_model - INFO - Tools: chars=2
+2026-11-26 19:05:15,545 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: discarding segment=788ms active=192ms (active_min=384ms, segment_max=infms)
+2026-11-26 19:05:16,005 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=384ms, min=384ms, segment=384ms, turn=turn_53 rev=0)
+2026-11-26 19:05:16,018 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: speech during pending response: cancelled, queue flushed
+2026-11-26 19:05:16,019 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: stale response complete, listening re-enabled
+Live: Oh, that's okay.
+2026-11-26 19:05:16,783 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet progressive STT timing turn=turn_53 rev=0 audio=0.960s age=0.001s lock_scope=0.270s inference=0.269s chars=16
+2026-11-26 19:05:16,784 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - ParakeetSTT-Progressive: compute lock released after holding 0.27s
+Live: Oh that's the contact.
+2026-11-26 19:05:17,286 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet progressive STT timing turn=turn_53 rev=0 audio=1.440s age=0.004s lock_scope=0.264s inference=0.264s chars=22
+2026-11-26 19:05:17,286 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - ParakeetSTT-Progressive: compute lock released after holding 0.26s
+Live: That's the competitive.
+Live: That's it doesn't have tech compatibility.
+INFO:     127.0.0.1:48594 - "GET /v1/pool HTTP/1.1" 200 OK
+Live: That's it doesn't have tech compatibility.
+Live: I would build the
+2026-11-26 19:05:19,386 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=3808ms, active=3680ms, turn=turn_53 rev=0)
+2026-11-26 19:05:19,512 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: incomplete (p=0.099, 124.9ms); using 1200ms speculative reopen grace and delaying processing by 600ms
+2026-11-26 19:05:19,515 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: pending reopen candidate for speculative turn turn_53 revision 1
+2026-11-26 19:05:19,574 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: reopened speculative turn turn_53 revision 1
+2026-11-26 19:05:19,574 - [pipeline 0] speech_to_speech.STT.base_stt_handler - INFO - ParakeetTDTSTTHandler: STT input gate waited 0.062s for turn=turn_53 rev=0 mode=final latest=False age=0.062s queue=0
+2026-11-26 19:05:19,575 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=192ms, min=192ms, segment=192ms, turn=turn_53 rev=1)
+2026-11-26 19:05:19,576 - [pipeline 0] speech_to_speech.STT.base_stt_handler - INFO - ParakeetTDTSTTHandler: dropping stale STT input for turn=turn_53 rev=0 age=0.063s
+2026-11-26 19:05:19,769 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=416ms, active=320ms, turn=turn_53 rev=1)
+Live: I would have been a little bit more. Oh, it would have been fun.
+2026-11-26 19:05:19,881 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: complete (p=0.530, 111.6ms); using 800ms speculative reopen grace
+2026-11-26 19:05:19,889 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT start turn=turn_53 rev=1 audio=4.224s age=0.002s
+2026-11-26 19:05:20,106 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT done turn=turn_53 rev=1 total=0.219s lock_scope=0.215s inference=0.215s chars=26
+USER: Oh it would have been fun.
+Language: en
+2026-11-26 19:05:20,113 - [pipeline 0] speech_to_speech.baseHandler - INFO - ParakeetTDTSTTHandler: 0.226 s
+2026-11-26 19:05:20,113 - [pipeline 0] speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=26
+2026-11-26 19:05:20,172 - [pipeline 0] httpx - INFO - HTTP Request: POST http://127.0.0.1:8090/v1/responses "HTTP/1.1 200 OK"
+2026-11-26 19:05:20,547 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: pending reopen candidate for speculative turn turn_53 revision 2
+2026-11-26 19:05:20,733 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: reopened speculative turn turn_53 revision 2
+2026-11-26 19:05:20,735 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=192ms, min=192ms, segment=192ms, turn=turn_53 rev=2)
+2026-11-26 19:05:20,734 - [pipeline 0] speech_to_speech.LLM.base_openai_compatible_language_model - INFO - LLM generation cancelled (stale speculative turn)
+2026-11-26 19:05:20,741 - [pipeline 0] speech_to_speech.LLM.base_openai_compatible_language_model - INFO - Tools: chars=215
+2026-11-26 19:05:20,745 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: speech during pending response: cancelled, queue flushed
+2026-11-26 19:05:20,748 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: stale response lifecycle cleaned up
+Live: Oh, it would have been fun.
+2026-11-26 19:05:21,017 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet progressive STT timing turn=turn_53 rev=2 audio=4.916s age=0.001s lock_scope=0.275s inference=0.275s chars=27
+2026-11-26 19:05:21,017 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - ParakeetSTT-Progressive: compute lock released after holding 0.28s
+Live: Oh it would have been fucked. Rocky, are you ready?
+2026-11-26 19:05:21,695 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=1684ms, active=1088ms, turn=turn_53 rev=2)
+2026-11-26 19:05:21,838 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: complete (p=0.811, 141.8ms); using 800ms speculative reopen grace
+2026-11-26 19:05:21,843 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT start turn=turn_53 rev=2 audio=5.908s age=0.003s
+2026-11-26 19:05:22,047 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT done turn=turn_53 rev=2 total=0.205s lock_scope=0.203s inference=0.203s chars=21
+USER: Rocky, are you ready?
+Language: en
+2026-11-26 19:05:22,049 - [pipeline 0] speech_to_speech.baseHandler - INFO - ParakeetTDTSTTHandler: 0.207 s
+2026-11-26 19:05:22,050 - [pipeline 0] speech_to_speech.STT.transcription_notifier - INFO - Transcription completed (language=en): chars=21
+2026-11-26 19:05:22,181 - [pipeline 0] httpx - INFO - HTTP Request: POST http://127.0.0.1:8090/v1/responses "HTTP/1.1 200 OK"
+INFO:     127.0.0.1:46426 - "GET /v1/pool HTTP/1.1" 200 OK
+2026-11-26 19:05:24,164 - [pipeline 0] speech_to_speech.baseHandler - INFO - ResponsesApiModelHandler: 2.108 s
+2026-11-26 19:05:24,166 - [pipeline 0] speech_to_speech.LLM.base_openai_compatible_language_model - INFO - Tools: chars=2
+ASSISTANT: Yes, Master Brokk, I am always ready for whatever the dice bring.
+2026-11-26 19:05:24,974 - [pipeline 0] speech_to_speech.api.openai_realtime.service - INFO - Token usage (response): input=3168, output=17
+2026-11-26 19:05:24,978 - [pipeline 0] speech_to_speech.api.openai_realtime.handlers.response - INFO - Response done (status=completed) — this response: input_tokens=3168, output_tokens=17, audio=5.91s | cumulative: input_tokens=3168, output_tokens=17, audio=470.72s
+2026-11-26 19:05:24,979 - [pipeline 0] speech_to_speech.api.openai_realtime.websocket_router - INFO - Pipeline 0: response complete, listening re-enabled
+INFO:     127.0.0.1:46428 - "GET /v1/pool HTTP/1.1" 200 OK
+2026-11-26 19:05:30,198 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech started (confirmed, active=384ms, min=384ms, segment=384ms, turn=turn_54 rev=0)
+2026-11-26 19:05:30,448 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Speech soft-ended (segment=1140ms, active=544ms, turn=turn_54 rev=0)
+2026-11-26 19:05:30,588 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - Smart Turn: complete (p=0.977, 137.4ms); using 800ms speculative reopen grace
+2026-11-26 19:05:30,592 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT start turn=turn_54 rev=0 audio=1.140s age=0.001s
+2026-11-26 19:05:30,600 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: pending reopen candidate for speculative turn turn_54 revision 1
+2026-11-26 19:05:30,745 - [pipeline 0] speech_to_speech.STT.parakeet_tdt_handler - INFO - Parakeet final STT done turn=turn_54 rev=0 total=0.154s lock_scope=0.151s inference=0.151s chars=0
+2026-11-26 19:05:30,772 - [pipeline 0] speech_to_speech.VAD.vad_handler - INFO - VAD: discarding segment=320ms active=128ms (active_min=192ms, segment_max=infms)

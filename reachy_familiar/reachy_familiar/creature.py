@@ -36,6 +36,9 @@ EMOTION_LIBRARY: dict[str, tuple[str, ...]] = {
     "thinking": ("thoughtful1", "thoughtful2"),
     "thoughtful": ("thoughtful1", "thoughtful2"),
     "attentive": ("attentive1", "attentive2"),
+    # The brain's acknowledgement nod on an addressed line (persona "ack"); short moves, so
+    # the reply's own gesture is not lost to a long one.
+    "yes_understanding": ("yes1", "understanding1"),
     "success": ("success1", "success2", "proud1"),
     "proud": ("proud1", "proud2", "proud3"),
     "cheer": ("success1", "enthusiastic1", "cheerful1"),

@@ -1514,3 +1514,1397 @@ Whole-branch review fix (same day): `Upstream.complete()` (the non-streaming war
 history compaction) is back to a 60 s read timeout. llama sends nothing on that path until it has
 finished, so the 15 s read meant for streaming turns would make a long compaction fail. Streaming
 turns keep `(5, 15)`. `test_upstream_bounds_the_connect_and_each_read` pins both.
+
+## P29. robot_connect restarts the conversation at most once (2026-11-26)
+
+Seen on the robot at 17:17 (run `data/logs/20261126-171449`): `backend.config` restarted the
+official app's conversation, then `profile_tools.save` restarted it again about 5 s later. s2s
+holds its only pool unit until the closed session drains (5 s here, `SESSION_END` through the
+handler chain), so the app's next three connects got `session_limit_reached`, it logged
+"Realtime session.update failed; aborting startup" each time, and Rocky greeted twice. The drain
+is s2s protecting the next session from stale audio, so it was left alone; the fix is to stop
+causing the second restart.
+
+Checked against the real app 1.2.0 on the robot over SSH (`/venvs/apps_venv`):
+- `conversation.status` reports the backend target as `hf_connection_mode`, `hf_direct_host`
+  and `hf_direct_port`. It has no `host` or `port`, so P24's "skip `backend.config`" never
+  fired and every run restarted the backend.
+- `profile_tools.save` restarts the conversation whenever the profile is active, even when the
+  tools are unchanged. `backend.config`, applying another profile and a forced apply restart it
+  too; `personalities.save` and `voices.apply` do not.
+- `personalities.list` returns `{"choices", "current", ...}`; `personalities.load(name)` returns
+  `instructions`, `voice` and `enabled_tools` (the override if one exists).
+- Neither the daemon listing nor `conversation.status` carries a version, so the "could not read
+  the version" WARNING fires on every run. The installed app is 1.2.0 (dist-info), so it is
+  noise; left as is.
+
+Changes in `scripts/robot_connect.py`:
+- **`backend_points_here(status, host_ip, port)`** reads the real keys.
+- **`configure()`** loads the robot's copy of the profile first and skips `personalities.save`
+  and `profile_tools.save` when instructions, voice and tools already match. It restarts only
+  when needed (app disconnected, profile changed, or `force_restart`), and at most once:
+  a tools save on the active profile counts as the restart, otherwise `personalities.apply`
+  carries `force`. `backend.config` now runs last, so any earlier restart goes to the old
+  target and only one reaches our s2s. A connected, up-to-date app is not restarted at all.
+- **`force_restart`** on `configure()` and `connect_and_configure()`, default False (launch).
+  The brain's `POST /api/robot/reconnect` (the Reconnect button) passes True, so Reconnect
+  still restarts a stuck app that reports connected exactly once.
+
+`tests/e2e/fakes.py` now answers `conversation.status` and `personalities.list` in the 1.2.0
+shapes. New tests in `tests/test_robot_connect.py`:
+`test_launch_on_a_connected_up_to_date_app_restarts_nothing`,
+`test_reconnect_restarts_a_connected_app_exactly_once`,
+`test_changed_tools_restart_once_through_profile_tools_save`,
+`test_disconnected_app_pointed_here_is_restarted_once`,
+`test_backend_config_is_the_last_restart_when_pointed_elsewhere`,
+`test_backend_points_here_reads_the_app_1_2_0_status_keys`,
+`test_find_profile_matches_the_user_personality_name`. `test_skipped_backend_config_still_restarts_backend_once`
+became the Reconnect test above. Windows: 598 passed, 12 skipped (non-e2e), plus the e2e
+`f02`/`f21` robot tests.
+
+Not run against the live app: the robot was running `reachy_familiar`, and running
+robot_connect would have replaced it.
+
+Same session, not code: the left antenna (Dynamixel XL330) latched an Overload Error at 22:36:47
+UTC and the daemon logs it every second. The daemon has no motor reboot, so only a power cycle
+clears it; the motor has shut its torque off (it stayed at -0.40 rad through "Returning robot to
+zero position"). Nothing Rocky sends to the antennas is larger than 0.22 rad, so a blocked or
+snagged antenna is the likely cause.
+
+## Rocky gaze, expression and responsiveness (plan of 2026-12-09)
+
+Plan: `docs/superpowers/plans/2026-12-09-rocky-gaze-expression-latency.md`. Entries are
+numbered P30 + task number (Task 0 is P30, Task 13 is P43). Each lane writes only inside its
+own section below, so the lanes merge without conflicts.
+
+Test baseline on 2026-12-09, Windows, `uv run pytest -q` with the P29 edits merged:
+843 passed, 12 skipped, 2 deselected (745 s).
+
+### Before and after
+
+Filled in by Task 1 (before) and Task 13 (after).
+
+Replay of the full 2026-11-26 session (`data/sessions/20261126-191123-88fd8f.jsonl`, 1438
+lines, 2.85 h) with `scripts/replay_session.py`, `config/brain.toml` and `config/persona.yaml`
+(see P31):
+
+| run | lines | addressed | gestures | gestures_per_hour | mood_counts | tracking_on_share | longest_tracking_s | gaze_moves | max_gestures_in_any_60s |
+|---|---|---|---|---|---|---|---|---|---|
+| before (main, 2026-12-09) | 1438 | 10 | 12 | 4.21 | alarmed 5, amused 5, sad 1, cheer 1 | 1.0 | 10255.0 | 0 | 2 |
+| after (rocky-gaze, 2026-12-10), keyword rules only | 1438 | 15 | 18 | 6.32 | ack 7, alarmed 5, amused 4, sad 1, cheer 1 | 0.0096 | 31.0 | 233 | 3 |
+| after (rocky-gaze, 2026-12-10), as the app runs (`--reaction-embed`) | 1438 | 15 | 120 | 42.13 | scared 22, amused 21, alarmed 14, joyful 13, curious 12, sad 11, angry 11, cheer 9, ack 7 | 0.0096 | 31.0 | 233 | 4 |
+
+Held-out session `20261126-185453-dfb45e` (193 lines, not used for the mood examples), as
+the app runs: before 2 gestures (8.9 an hour); after 16 gestures (71.2 an hour), tracking
+share 0.018, longest tracking 14.6 s, 31 gaze moves. Sample fixture as the app runs: 86.3
+gestures an hour, top mood 25%, at most 3 in any 60 s.
+
+Addressed rises from 10 to 15 because introductions ("this is Rocky", "Rocky, say hi") now
+count (Task 12). The 31.0 s longest tracking run is one chain of lines said to Rocky (P43).
+
+Latency, from `scripts/latency_report.py` on the 2026-11-26 run (P37):
+
+| run | addressed turns | speech end to first token p50 | p90 | cancellations inside those turns |
+|---|---|---|---|---|
+| before (2026-11-26 run) | 10 | 3.306 s | 8.332 s | 11 |
+| after | needs a live session (Task 14) | | | |
+
+The after latency cannot be measured offline. Two findings bound what to expect: none of the
+2026-11-26 cancellations happened after a reply had text, so reply protection (Task 8) would
+not have saved any of them, and the stable prompt prefix (Task 6) caches only about 600 of
+3,000 to 3,400 prompt tokens, because the Gemma 4 chat template puts the tools and the whole
+history after the system text (P36, P38). The shorter smart-turn grace (1200 ms to 800 ms on
+1,203 incomplete segments) is the change most likely to show.
+
+<!-- end of before-and-after section -->
+
+### Preflight (Tasks 0 and 1)
+
+Entries P30 and P31.
+
+## P30. Preflight and robot probe (2026-12-09)
+
+Step 1 (commit the uncommitted edits to `local-edits-2026-12-09`, branch `rocky-gaze` from
+`main`, merge, record the baseline) was done before this entry; the baseline is above.
+
+New `scripts/probe_robot.py`: `probe(host, timeout=2.0) -> dict` with keys `daemon_version`,
+`app_version`, `has_doa`, `has_tracking_face`, `reachable`. It makes GETs only, with one
+`requests.Session`: `/api/daemon/status` (the `version` key), `/api/apps/current-app-status`,
+`/api/state/doa`, `/api/media/tracking/face`. A capability is present when its route answers
+200. If the daemon status does not answer, it returns all false at once without trying the
+other routes, so an unroutable host costs one timeout, not four. The CLI takes the host as an
+optional argument (default `ROBOT_HOST`, else `reachy-mini.local`; `host:port` is accepted),
+prints the dict as JSON and writes it to `data/robot_caps.json` (gitignored, `--out` to change).
+
+Differs from the plan, or fills a gap it left:
+- The plan does not say where `app_version` comes from. It is read from
+  `/api/apps/current-app-status` (`info.version`, else `version`), and only when the running
+  app is `reachy_mini_conversation_app`, for the same reason `robot_connect` trusts that status
+  only for its own app. With no app running it is null.
+- Two tests beyond the two the plan names, and a CLI test.
+
+Tests added in `tests/test_probe_robot.py`: `test_probe_reports_caps_from_fake_daemon`
+(also asserts every request was a GET), `test_probe_unreachable_host_is_all_false` (refused
+port, under 3 s), `test_probe_old_daemon_without_new_routes_reports_false`,
+`test_probe_unroutable_host_returns_within_budget`, `test_cli_prints_json_and_writes_caps_file`.
+
+Robot probe, 2026-12-09: `reachy-mini.local` resolved to 10.0.0.100, the address the launcher
+uses. `python scripts/probe_robot.py 10.0.0.100` returned `daemon_version` 1.16.0,
+`app_version` null, `has_doa` true, `has_tracking_face` true, `reachable` true. The app version
+is null because no app was running (`current-app-status` returned `null`). Output pasted into
+`docs/versions.md`, section "Robot capabilities probe (2026-12-09)". So Task 4 can use
+`/api/state/doa` on this robot, and the 1.10.0 recorded earlier is out of date.
+
+## P31. Session replay harness (2026-12-09)
+
+New `familiar_brain/replay.py`: `replay(lines, *, cfg, persona) -> ReplayReport` with the nine
+fields the plan names. It builds the real `Gate`, `Attention` and `Choreographer` directly, as
+the unit tests do, with a fake clock that reads each line's `ts`, and runs every line in the
+order the `/v1/responses` route does: `state.remember`, `gate.decide`, then `_preface`
+(attention items first, then `for_addressed` or `for_table`). The gate gets no classifier and
+the Choreographer no mood or reaction classifier, matching `llm_classifier = false` and
+`llm_reaction = false` in `config/brain.toml`; gesture gaps come from `[motion]` scaled by the
+`[behavior]` dials, as in the app (`expressiveness` 60, so 6 s and 10 s). An optional `doa` key
+on a line is accepted and ignored until Task 4. New `scripts/replay_session.py <session.jsonl>`
+prints the report as JSON. It uses `config/brain.toml` and the persona that file names,
+`config/persona.yaml`, falling back to `config/persona.example.yaml` when that gitignored file
+is absent; it says which on stderr. The "before" row above used `config/persona.yaml` (present
+in the main checkout); the tests use `config/persona.example.yaml` so they run without it.
+
+How the fields are counted, where the plan left it open:
+- `gestures` and `mood_counts` are the items the Choreographer emitted (a subclass records the
+  mood of each); tracking toggles and gaze looks are not gestures.
+- Tracking is followed from the `head_tracking` items Attention emits, not from `BrainState`, so
+  Task 3 can swap the policy without touching the metric. `tracking_on_share` is time with
+  tracking on over the span from the first to the last line; `longest_tracking_s` is the longest
+  unbroken stretch.
+- `gaze_moves` counts `move_head` items from the attention path only. Tracking toggles are not
+  moves. Before Task 3 it is 0, since the current policy sends no looks.
+- `max_gestures_in_any_60s` counts gestures whose times lie less than 60 s apart.
+
+Not modelled, so the replay differs from the live night in these ways: no speaker roles (none
+in the log), no mute or Deep Night, no reply (so the follow-up window never takes its one
+extension from a reply), and no revision rewind (each logged revision of an utterance is a turn
+of its own). With those, the replayed gate agrees with the logged decision on 1437 of 1438
+lines; the one miss is line 21, ADDRESSED live and IGNORE in replay.
+
+Fixture `tests/fixtures/session_20261126_sample.jsonl`: the session log read in order, each
+line's text passed through `summariser.scrub_players` with the main checkout's
+`config/players.txt` (11 names), keeping `ts` and `text` only, until 300 lines were kept.
+`scrub_players` drops a whole line that names a player rather than cutting the name out, so 2
+of the first 302 lines were dropped and the fixture covers source lines 1 to 302 (about 19.5
+min). No player name is left in it. The one-off script that built it is not in the repo.
+
+Numbers (full session, the "before" row above): 1438 lines, 10 addressed, 12 gestures (4.21 an
+hour; alarmed 5, amused 5, sad 1, cheer 1), tracking on for the whole 10,255 s (share 1.0), 0
+gaze moves, at most 2 gestures in any 60 s. The sample fixture gives 300 lines, 5 addressed, 1
+gesture (alarmed), tracking share 1.0.
+
+The plan expected about 34 gestures. That figure is every `gesture mood=` line in the run's
+`brain.log`, which covers the whole run: it includes the earlier 193-line session
+`20261126-185453-dfb45e`, and in this session 24 of the 30 gesture lines come straight after
+"revision of the previous utterance: preface state put back", that is, a gesture sent again on
+a revised utterance after speech-to-speech dropped the first response. The replay counts such a
+gesture once, which is closer to what the robot played. The live log also shows 11 ADDRESSED
+turns for this session against the replay's 10 (the line 21 miss above).
+
+Tests added in `tests/test_replay.py`: `test_replay_counts_gestures_and_tracking` (6 hand-made
+lines with known rule hits and a gap-blocked one; asserts the whole report),
+`test_replay_gesture_window_counts_only_within_60s`, `test_replay_baseline_on_sample`, and
+`test_cli_prints_the_report_as_json`. The window test and the CLI test go beyond the plan's two.
+
+<!-- end of preflight section -->
+
+### Lane A: gaze (Tasks 2 to 5)
+
+Entries P32 to P35.
+
+## P32. GazeDirector, the look-around brain (2026-12-09)
+
+New `familiar_brain/gaze.py`: `GazeConfig` (frozen dataclass, the plan's seven fields and
+defaults: `engage_s` 8, `max_lock_s` 6, `look_away_s` 2, `speaker_glance_s` 4, `min_hold_s` 3,
+`idle_shift_s` 20, `home` "front"), `GazeCommand`, and `GazeDirector(cfg, clock, rng)` with
+`on_line(*, addressed, awake, bearing=None, known_face=None)`, `on_reply_start()` and the
+`tracking` property. One state machine; no threads, no I/O, the clock and `random.Random`
+are injected. Nothing calls it yet: Task 3 wires it into `Attention` and adds the `[gaze]`
+table to `familiar_brain/config.py` and `config/brain.toml`, so this task touches neither
+(the plan lists only `gaze.py` and its test for Task 2).
+
+Behaviour, in the plan's priority order:
+- Not awake: `[("track", False)]` on the first such line, even if tracking was already off,
+  then nothing (also from `on_reply_start`) until a line arrives awake. Sleep closes the
+  engage window and any look-away.
+- Addressed: opens or extends the engage window to `now + engage_s`; `("track", True)` only
+  if tracking is off (never a repeated toggle, which would reset the app's speaking handoff).
+  Addressed during a look-away resumes tracking at once.
+- Inside the window: after `max_lock_s` of unbroken tracking, `("track", False), ("look",
+  "down")`; once `look_away_s` has passed, `("track", True)` on the next line.
+- Outside the window: tracking is released with `("track", False)` on the first line after
+  the window closes, and that line may also carry a look. A `bearing` different from the
+  current gaze, with at least `min_hold_s` since the last move, gives `("look", bearing)`. A
+  line with no bearing gives an idle look from left, front, right, never the same as the
+  current gaze, `home` weighted 2 to 1. `up` is never emitted; `down` only for look-aways.
+
+Where the plan left it open:
+- Current gaze: the last direction looked. While tracking it is the addressing line's
+  `bearing` when there was one, else unknown (`None`), so after release any placed voice
+  counts as different and gets a glance. It starts at `home`.
+- A "move" (for `min_hold_s` and the idle interval) is any look and any `("track", True)`;
+  releasing tracking is not a move, since the head stays where the tracker left it.
+  `min_hold_s` applies to glances and idle looks, not to tracking on being addressed or to
+  the look-away. The first line of a session may move at once (no previous move).
+- `speaker_glance_s` has no rule in the plan's behaviour text. It is used as the length of a
+  glance: after a glance at a voice, a line with no bearing starts the idle look-around once
+  `speaker_glance_s` has passed, instead of waiting the full `idle_shift_s`.
+- A placed voice that is already where Rocky looks gives nothing, not an idle shift.
+- A look-away never outlasts the engage window (review fix). If the window closes while the
+  head is still down from a look-away, the next line with no bearing gives an idle look
+  (left, front or right, `home` weighted) once `look_away_s` and `min_hold_s` have passed,
+  instead of waiting `idle_shift_s`. Before the fix, an addressed line at t=0 followed by plain
+  lines every 7 s (the evidence's cadence, no DOA) left the head down from t=7 to t=28.
+- `("track", True)` clears the "last move was a glance" flag, so the idle wait after an
+  engagement is `idle_shift_s` from the track-on, whatever happened before it (review fix).
+- Note for Task 3: `on_reply_start` before any `on_line` turns tracking on even if Rocky is
+  muted, because the director only learns `awake` from `on_line`. Call it only on a real
+  reply, after the turn's `on_line`.
+- The `speaker_glance_s` rule above can alternate glance and idle look every 3 to 4 s when DOA
+  is intermittent (bounded by `min_hold_s`). Revisit in Task 11 tuning.
+- `on_reply_start` (no behaviour given): Rocky starting to speak extends the engage window to
+  at least `now + engage_s` and turns tracking on if it is off. Task 3 decides whether to call
+  it.
+- `known_face` is accepted and unused until Task 5.
+- Ticks happen only on lines, as the plan's architecture says, so tracking is released on the
+  first line after `engage_s`, not at `engage_s` exactly.
+
+Tests added in `tests/test_gaze.py`, the plan's eight: `test_addressed_turns_tracking_on`,
+`test_tracking_released_after_engage_window`, `test_max_lock_forces_look_away_then_resumes`,
+`test_glance_follows_bearing`, `test_min_hold_between_glances` (alternating left and right
+every second for 60 s: moves at least 3 s apart, at most 21),
+`test_idle_shift_varies_direction` (six hours with no voice: only left, front, right, never
+twice running, at least 20 s apart; front 35 to 45% of shifts, the share that "home twice as
+likely" gives with no repeats), `test_no_face_never_tracks_forever` (200 non-addressed lines
+over an hour: never tracking, at least 50 looks), `test_not_awake_emits_single_track_off`.
+Beyond the plan: `test_gaze_config_defaults`,
+`test_addressed_during_look_away_resumes_tracking_at_once`,
+`test_glance_gives_way_to_idle_after_speaker_glance_s`,
+`test_glance_after_engagement_released`,
+`test_not_awake_from_the_start_still_sends_track_off_once`,
+`test_waking_after_sleep_starts_fresh`, `test_reply_start_holds_eye_contact`,
+`test_reply_start_when_idle_turns_tracking_on`. 16 tests, 0.3 s. Review fixes added
+`test_look_away_does_not_outlast_engagement`,
+`test_look_away_closing_with_window_still_holds_min_hold`,
+`test_idle_wait_after_engagement_ignores_earlier_glance`: 19 tests, 0.5 s.
+
+## P33. Wire gaze into turns (2026-12-09)
+
+`Attention` now delegates to the `GazeDirector` (P32) when `[gaze] enabled = true`, the new
+setting in `config/brain.toml`. `Attention(state=..., director=None)` and
+`Attention.items(*, addressed, bearing=None, known_face=None) -> list[dict]`: the director's
+`("track", b)` becomes `tracking_item(b)` and `("look", d)` becomes
+`call_item("move_head", {"direction": d})`, always after `tracking_item(False)` when tracking is
+on, since `move_head` is invisible under the tracker. With no director (`[gaze] enabled =
+false`) `items` is the old policy line for line: tracking on whenever awake, from the first
+line, off while muted or asleep, no `move_head`. The module docstring is rewritten.
+
+Wiring: `create_app` builds `GazeDirector(cfg.gaze, time.time, random.Random())` when enabled;
+`_preface` calls `attention.items(addressed=decision is Decision.ADDRESSED)`, so a greeting and
+a camera frame (both ADDRESSED when awake) count as engagement. `replay.py` builds the director
+the same way on its fake clock with a fixed seed (`GAZE_SEED = 0`), so a replay is repeatable;
+it already derived its gaze metrics from the items Attention emits, so that and the `items`
+call are its only changes. `bearing` and `known_face` are not passed yet (Tasks 4 and 5).
+
+Config: new `Gaze` dataclass in `familiar_brain/config.py`, a subclass of `gaze.GazeConfig`
+adding `enabled`, so the timings and their defaults live in one place and `cfg.gaze` goes
+straight to the director. `config/brain.toml` gets `[gaze]` with `enabled = true` and the
+plan's seven timings written out. Differs from the plan: the dataclass default for `enabled` is
+false, so a brain.toml with no `[gaze]` table (one written before this task, and the minimal
+configs the existing app and e2e tests write) keeps the old always-on tracking, the same
+pattern `camera_enabled` uses. The shipped config is on.
+
+Where the plan left it open, or differs:
+- State reconciling. `state.tracking` is what the robot was last told. A greeting (a new app
+  session, P16) and the revision rewind set it behind the director's back, so after the
+  director's commands `items` sends one more toggle if `state.tracking` and
+  `director.tracking` disagree. A revision therefore still gets its tracking toggle; a look
+  sent on the dropped first version is not sent again, and the director's timers are not put
+  back.
+- `on_reply_start` is not called. The Interfaces block does not ask for it, and the brain has
+  no turn on which to send anything once the reply starts (the preface goes out before the
+  first upstream frame). The addressed line already turns tracking on and opens `engage_s`.
+- The non-addressed return already went through `tool_call_events(preface or idle_items())`,
+  not `empty_response_events()` (that is only the echo path), so no change was needed there;
+  `test_ignored_line_can_carry_a_glance` pins it.
+- `longest_tracking_s <= 8.0` on the sample cannot hold, and the test asserts `<= 12.0`
+  instead. The director can change tracking only on a line, so a run lasts until the first
+  line after `max_lock_s` or the engage window. In the sample an addressed line at +138.6 s
+  is followed by 10.5 s with no line (Rocky's reply), so tracking stays on 10.5 s whatever
+  the timings: even `max_lock_s` 3 leaves that run. Two other runs are 9.3 s and 8.2 s (lines
+  4 to 5 s apart straddling the 6 s lock). Holding 8 s would need a turn the brain does not
+  get, which the Global Constraints rule out (no timer, no new channel).
+
+Numbers. Full-session replay (`scripts/replay_session.py` on
+`data/sessions/20261126-191123-88fd8f.jsonl`, `config/brain.toml`, `config/persona.yaml`):
+
+| run | lines | addressed | gestures | gestures_per_hour | tracking_on_share | longest_tracking_s | gaze_moves | max_gestures_in_any_60s |
+|---|---|---|---|---|---|---|---|---|
+| before (P31) | 1438 | 10 | 12 | 4.21 | 1.0 | 10255.0 | 0 | 2 |
+| after Task 3 | 1438 | 10 | 12 | 4.21 | 0.0056 | 17.13 | 235 | 2 |
+
+Gestures and moods are unchanged (alarmed 5, amused 5, sad 1, cheer 1). 235 looks over 2.85 h
+is about 82 an hour. The sample fixture gives tracking share 0.024, longest run 10.47 s and
+48 looks (about 148 an hour).
+
+Tests added:
+- `tests/test_attention.py`: `test_muted_sends_only_tracking_off` (muted and Deep Night: one
+  toggle off, then nothing for 200 lines, addressed or not, with bearings),
+  `test_look_is_preceded_by_tracking_off` (the look-away, and a look while `state.tracking`
+  was set on behind the director's back), `test_a_lost_tracking_toggle_is_sent_again`,
+  `test_ignored_lines_never_track_and_only_look`. The four existing tests now pass
+  `addressed=` and pin the no-director path.
+- `tests/test_app_expression.py`: `test_ignored_line_can_carry_a_glance`,
+  `test_addressed_line_turns_tracking_on_with_gaze`,
+  `test_muted_turns_carry_no_gaze_and_no_reaction`, `test_gaze_disabled_keeps_always_on`
+  (explicit `enabled = false`: the old sequence through a mute and an unmute). The `env`
+  fixture is unchanged for its importers; a `make_env` fixture appends extra brain.toml text.
+- `tests/test_replay.py`: `test_replay_gaze_targets` (share < 0.25, longest run <= 12 s, at
+  least 20 looks per replayed hour). `test_replay_counts_gestures_and_tracking` now runs with
+  `[gaze]` off, so it still pins the old always-on numbers.
+- `tests/test_config.py`: `test_gaze_section_loads_and_defaults_off_when_absent`.
+
+Run in the lane-a worktree: the task's files plus `tests/test_app_integration.py`,
+`test_gaze.py`, `test_app_sight.py`, `test_r4_checkpoint.py` and `test_phase2_companion.py`
+all pass. The other app test files and `tests/e2e` give 12 failed, 383 passed, the same 12
+tests and counts with this task's changes stashed: they read gitignored repo data (DM notes,
+the 2026-09-16 session, the knowledge db) that the worktree does not have.
+
+## P34. Look toward the voice (2026-12-09)
+
+New `familiar_brain/robot_link.py`: `RobotLink(host: str | None, *, timeout_s: float = 0.15)`
+and `RobotLink.bearing() -> str | None`, as the plan's Interfaces block gives them. It GETs
+`http://<host>:8000/api/state/doa` (a `host:port` is used as given, as `probe_robot.py` does)
+and maps the angle: under 1.05 rad `"left"`, over 2.09 `"right"`, else `"front"`
+(`bearing_from_angle`). `None` when `speech_detected` is false, on any error, bad JSON, non-200
+or timeout, with no host, or when `data/robot_caps.json` says `has_doa: false`. After 3
+failures in a row it asks nothing for 60 s; a success resets the count. One
+`requests.Session`, GET only.
+
+Robot check, one read-only GET on 2026-12-09 to `http://10.0.0.100:8000/api/state/doa`:
+HTTP 200 in 9.7 ms, body `{"angle":0.36651915311813354,"speech_detected":false}`. The shape
+the plan assumes (angle in radians, `speech_detected`) is what daemon 1.16.0 sends, so nothing
+was changed for it.
+
+Wiring: `create_app` builds the link when `[gaze] enabled` and `use_sound_direction` are both
+true, host from `ROBOT_HOST`. In `/v1/responses`, on the streamed path, for a spoken line
+(`kind is None`) and only while awake and unmuted, `bearing()` is called once on the request
+thread right before `_preface`, which passes it to `attention.items(..., bearing=...)`. The
+JSON (non-streaming) path has no preface, so it does not ask. The director already handled a
+bearing (P32): a glance on a non-addressed line, the tracked face's side on an addressed one.
+
+Config: `[gaze] use_sound_direction = true` (plan) and `sound_direction_timeout_s = 0.15` in
+`config/brain.toml` and the `Gaze` dataclass, same defaults there.
+
+Where the plan left it open, or differs:
+- The time budget. `requests`' timeout bounds each socket wait, not name lookup or the total,
+  and `ROBOT_HOST` can be `reachy-mini.local` (launch.ps1 exports whichever target answered),
+  which may not resolve in WSL and can block for seconds. So the GET runs on a short-lived
+  daemon thread that the request thread joins for at most `timeout_s`; a turn never waits
+  longer. If the previous read is still running, that turn counts a failure instead of
+  starting another. The call is still made once per turn from the request thread before
+  `_preface`, as the plan says; only the socket work is on the helper thread.
+- Caps file. Read once at construction from the repo root
+  (`Path(__file__).parent.parent / "data" / "robot_caps.json"`), not the cwd. Missing,
+  unreadable, not JSON, or no `has_doa` key counts as unknown and the link calls; only an
+  explicit `has_doa: false` turns it off.
+- `FAMILIAR_NO_ROBOT=1` (what `start_all.sh --skip-robot` sets) means no host, whatever
+  `ROBOT_HOST` says. The plan names only `ROBOT_HOST`.
+- `tests/conftest.py` gains an autouse fixture that removes `ROBOT_HOST` from the environment,
+  so a test run from a shell that launch.ps1 started never reaches the real robot. Tests that
+  want a host set it themselves.
+- The replay harness accepts a `doa` field but still does not map it to a bearing; Task 4's
+  file list does not include `replay.py`, and the 2026-11-26 session has no DoA in it.
+
+Tests added, `tests/test_robot_link.py` (all against a local fake daemon):
+`test_bearing_maps_angles` (0.3 left, 1.57 front, 2.8 right), `test_no_speech_is_none`,
+`test_timeout_is_none_within_budget` (server sleeps 1 s, call returns `None` in under 0.3 s),
+`test_backs_off_after_three_failures` (no request for 60 s after three 500s, then asks again),
+`test_a_success_resets_the_failure_count`, `test_no_host_is_none_and_calls_nothing`,
+`test_caps_without_doa_disable_calls`, `test_missing_or_unclear_caps_still_call` (4 cases),
+`test_malformed_answer_is_none`, and through the app: `test_ignored_line_glances_toward_the_voice`
+(an ignored line with the voice on the right carries exactly `move_head right`),
+`test_sound_direction_off_never_calls_the_robot`, `test_no_robot_env_never_calls_the_robot`.
+
+Run in the lane-a worktree: `tests/test_robot_link.py` with `test_config.py`, `test_attention.py`,
+`test_gaze.py`, `test_app_expression.py`, `test_replay.py`, `test_app_integration.py`,
+`test_native_robot_and_profiles.py`, `test_app_sight.py`, `test_probe_robot.py`, `test_companion_ui.py`,
+`test_phase2_companion.py` and `test_r4_checkpoint.py`: 160 passed.
+
+## P35. Face recognition, consent first (2026-12-09)
+
+Step 1 spike: passed, so the task went ahead. Read on 2026-12-09 from the public source of
+pollen-robotics/reachy_mini_conversation_app (GitHub main, fetched into a scratch folder and
+never run): `tools/camera.py` returns `{"b64_im": <base64 JPEG>}`, or `{"error": ...}` when the
+question is empty, the app's camera is disabled or no frame came; the tool keeps
+`needs_response = True` (`tools/core_tools.py:76`). `huggingface_realtime.py`
+`_handle_tool_result` (lines 1085 to 1232) sends a `function_call_output` holding the result
+with `b64_im` swapped for `image_attached: true` (`_sanitize_tool_result_for_model`, line 457),
+then a user message whose only part is `input_image` with a `data:image/jpeg;base64,` URL
+(lines 1165 to 1185), then one `response.create` once the batch's tools are done (1230 to
+1232). A model-made call has `is_idle_tool_call=False` (line 1493), so its result is always
+sent. In the brain that request ends on an image-only user message, so
+`continuation_kind` (`familiar_brain/responses_api.py:71-74`) already calls it `"sight"`, and
+`empty_response_events()` (`responses_api.py:152`) holds no text delta (no speech) and no
+tool call (nothing for the app to run, so no further request). The 2026-11-26 brain.log has a
+real `"decision": "SIGHT"` record, so frames do reach the brain through speech-to-speech.
+Pinned by `test_spike_brain_camera_call_comes_back_as_sight_and_an_empty_answer_is_silent`,
+built on a fake that mirrors those lines.
+
+What changed:
+- New `familiar_brain/faces.py`: `FaceBook(store_path, *, threshold=0.36, models_dir=...)`,
+  `enroll(name, jpeg) -> bool`, `identify(jpeg) -> list[SeenFace]`, `forget_all()`, plus
+  `names()` and `models_present()`. `SeenFace(name: str | None, bearing: str, score: float)`.
+  YuNet (`cv2.FaceDetectorYN`) finds faces, SFace (`cv2.FaceRecognizerSF`) embeds them, cosine
+  match against each enrolled person's embeddings; `name` is set only at or above threshold.
+  Bearing from the face centre: left third `"left"`, middle `"front"`, right third `"right"`,
+  the words the GazeDirector already uses. Enrol keeps the face's unit embedding in
+  `data/faces.json` (`data_dir/faces.json`, beside `behavior.json`), never a picture. identify
+  never writes. Frames wider than 640 px are shrunk first. Enrol needs exactly one face in the frame
+  (review fix below). Without OpenCV or the model files
+  the book is inert (enrol False, identify `[]`).
+- New `scripts/fetch_face_models.py`: downloads into `data/models/` (gitignored), pinned to
+  opencv_zoo commit `48b10fa505aeb51fbd127fc60a5c660040e823b7` and checked by SHA-256:
+  `face_detection_yunet_2026may.onnx` (MIT License, Shiqi Yu) and
+  `face_recognition_sface_2021dec.onnx` (Apache License 2.0). The zoo README names the 2026may
+  YuNet export as the default for OpenCV 5.x, and `opencv-python-headless` resolved to 5.1.0.95.
+- `responses_api.py`: `SILENT_LOOK_ARGS = {"question": "silent look: who is at the table"}`,
+  `is_silent_look(req)`, `attached_jpeg(req)`, `without_silent_looks(items)`.
+- `app.py`: on the streamed path, a line that is not ADDRESSED (`kind is None`) gets
+  `call_item("camera", SILENT_LOOK_ARGS)` appended to its preface when `[gaze] enabled`,
+  `[behavior] camera_enabled`, awake and unmuted, the models are on disk, and either an
+  enrolment is waiting or someone is enrolled and `face_check_s` has passed since the last
+  look. A sight continuation whose camera call is a silent look is handled before the gate:
+  the waiting name is enrolled, or `identify` runs and `BrainState.seen_faces` becomes
+  `{name: bearing}` for the enrolled people seen; it is answered with
+  `empty_response_events()` (or an empty JSON response), timing label `LOOK`, nothing logged
+  to the session, nothing sent upstream. A camera error on a silent look gets the same empty
+  answer. `_without_gestures` also drops every silent look (call, result, frame) from the
+  history it sends upstream, so a later addressed turn never shows Gemma that frame.
+  `_preface` takes `known_face`: `seen_faces[speaker_role]` when voice ID named the speaker and
+  the camera is allowed.
+- Routes: `POST /api/faces/enroll {"name"}` answers 202 and arms the next silent look to
+  enrol that name; `DELETE /api/faces` forgets every face; both 409 while `camera_enabled` is
+  false. Enrol also refuses a real player name (as speaker enrolment does), and 503 when
+  `[gaze]` is off or the models are missing.
+- `gaze.py`: on an addressed line `known_face` wins over the mic array's bearing.
+- UI (`index.html`, `companion_plus.js`): "Enrol face" beside the speaker "Enroll (5s)"
+  button, using the same role name box, and a "Forget faces" button under "Clear All
+  Profiles", with a line saying faces stay on the laptop and unknown faces are never stored.
+- `pyproject.toml`: `opencv-python-headless>=5.1`; `uv.lock` refreshed with `uv lock` (lock
+  only, the shared venv untouched; OpenCV was put in it with `uv pip install`).
+- Config: `[gaze] face_check_s = 45.0` (plan), `face_threshold = 0.36` (plan's FaceBook
+  default), `face_models_dir = "data/models"`, in `config/brain.toml` and `Gaze`, same defaults.
+
+Where the plan left it open, or differs:
+- `FaceBook` takes an extra keyword `models_dir` (default `data/models`) so tests and the
+  config can point at the models; the plan's signature is otherwise as given.
+- "Takes the next camera frame": the brain has no camera of its own, so enrolment waits for
+  the next quiet line, whose silent look carries the frame. Hence 202, not 200.
+- `GET /api/faces` (names, pending enrolment, consent and model state) was added so the UI and
+  TJ can check an enrolment took; the plan names only POST and DELETE.
+- `DELETE /api/faces` refuses with 409 while the camera is off, because the plan says both
+  routes do. That means forgetting needs Eyes Open; deleting `data/faces.json` by hand also
+  works. Flagged for TJ: forgetting with the eyes closed may be the better rule.
+- A face's bearing is where it sat in the frame, so it is relative to where the head pointed
+  when the frame was taken. Each look replaces `seen_faces` whole.
+- With an addressed line the daemon's tracker still picks the face itself, so `known_face`
+  only sets which side the director records the head facing, as the DoA bearing did in P34.
+- speech-to-speech strips images from its own history after each reply
+  (`LLM/chat.py` `strip_images`, read in WSL), and its compaction prompt is text only, so the
+  frame does not linger there either.
+- Fixture faces: five NASA portraits (public domain) from Wikimedia Commons, shrunk to 240 px;
+  sources and licence in `tests/fixtures/faces/README.md`. Same person scores 0.73 to 0.77,
+  different people 0.22 or less.
+
+Numbers (laptop CPU, these fixtures): model load on first use 244 ms, `identify` 8.7 ms median.
+
+Tests added, `tests/test_faces.py`: the spike test above, `test_enroll_then_identify_same_person`,
+`test_two_people_are_told_apart` (two faces in one frame, left and right),
+`test_unknown_face_is_not_stored` (name None, store byte-identical, no new file),
+`test_no_face_returns_empty`, `test_forget_all_removes_every_face`,
+`test_routes_refuse_when_camera_disabled`, `test_silent_look_never_reaches_llm` (no look with
+nobody enrolled; enrol through the route; a look's frame enrols and then matches; a camera
+error is silent; no `/responses` request reaches the fake LLM; a later addressed turn sends no
+image or camera call upstream; no image in the session log), and
+`test_known_face_bearing_wins_when_addressed`. The model tests skip with a reason when
+`data/models/` lacks the files.
+
+Run in the lane-a worktree: `tests/test_faces.py` with `test_app_sight.py`,
+`test_app_expression.py`, `test_attention.py`, `test_gaze.py`, `test_config.py`,
+`test_responses_api.py`, `test_state.py`, `test_companion_ui.py`, `test_robot_link.py`,
+`test_replay.py`, `test_phase2_companion.py`, `test_native_robot_and_profiles.py` and
+`test_app_integration.py`: 174 passed.
+
+Review fixes (2026-12-09, commit "fix: review fixes for Task 5"):
+- Enrol takes a face only when it is the only one in the frame. The frame comes from the next
+  silent look, with the head wherever the director last sent it, so at a full table the
+  largest face (the old rule) could be a bystander, saved under someone else's name: the
+  reviewer reproduced Armstrong enrolled as "Sally" from a frame with both. `enroll` now
+  returns False and logs the count for 0 or 2 or more faces. The waiting name is cleared
+  either way (no retry), and `GET /api/faces` gains `last_enrolment: {"name", "ok"}`, cleared
+  by `DELETE /api/faces`. After "Enrol face" the UI asks `GET /api/faces` every 3 s for up to
+  3 minutes and says whether the face was taken, or that the picture needs exactly one face.
+  Still open: one face in the frame can be the wrong person when the head points at someone
+  sitting alone; the UI copy asks that only the person being enrolled faces the robot.
+- A frame whose camera call speech-to-speech stripped (P21: `_drop_unpaired_ordered_turns_locked`
+  while a preface gesture's result is pending) no longer reaches Gemma as a question, which
+  made Rocky talk about the table unprompted. `face_state["awaiting_frame"]` is set when a
+  silent look goes out and cleared when its frame comes back or when any turn is forwarded to
+  Gemma (streamed and JSON paths). A sight continuation that arrives while it is set takes
+  the silent-look path even without a matching call. Gemma asks for frames only on turns
+  forwarded to it, so an unmatched frame after one of those is still Gemma's.
+- Not changed, for Task 14 to check live: a pending `camera` call still blocks every s2s LLM
+  request and `response.create` (P21 keeps camera blocking because a reply needs the frame).
+  So each silent look holds back an addressed reply that lands before its frame returns, and
+  a frame that never returns would stall s2s the way P21 describes, now from a brain-issued
+  call at most every `face_check_s`. Exempting silent looks in `run_s2s.py` was not done: a
+  late camera result would then send `response.create` while an addressed reply may be in
+  progress, which cannot be checked without the real s2s and app. Task 14 should watch for
+  a reply delayed right after a quiet line, and for a stall after a silent look.
+- Not changed, for Task 14: nobody has checked whether the robot's camera image is mirrored,
+  which would swap "left" and "right" in `SeenFace.bearing`. The effect is small, as
+  `known_face` only sets which side the director records the head facing.
+- Not changed: `face_models_dir = "data/models"` is relative to the working directory, as
+  `data_dir` (from `[knowledge] db_path`) already is; the brain is launched from the repo root.
+- Not changed: the spike test builds the follow-up by hand; `test_silent_look_never_reaches_llm`
+  covers the brain-issued call end to end.
+
+Tests added: `test_enroll_refuses_a_frame_with_two_faces`,
+`test_failed_enrolment_is_reported_and_not_retried`,
+`test_silent_look_stripped_by_s2s_is_still_silent` (all in `tests/test_faces.py`).
+
+<!-- end of lane A section -->
+
+### Lane B: responsiveness (Tasks 6 to 9)
+
+Entries P36 to P39.
+
+## P36. Stop re-reading the prompt every turn (2026-12-09)
+
+**What changed.** `persona.render_system_prompt` now puts everything that is the same from
+turn to turn first: persona and manner, campaign and party roster, the fixed rules
+(off limits, secrets, Dungeon Master, roll tool, sight), the behaviour dials and the
+length block for the reply mode. Then comes one marker line, `--- context for this line ---`
+(`persona.CONTEXT_MARKER`), then the retrieved "What you know" block, then the
+"Current speaker" line. Before, the retrieved context led the prompt and the speaker line
+sat in the middle, so no two addressed turns shared a prefix. Nothing per turn stays above
+the marker: the prompt has no time of day, mood or recent lines in it, and the behaviour
+dials, camera state, mode and campaign change only when someone changes them.
+`upstream.Upstream._with_defaults` now sends `"cache_prompt": true` on every llama request
+(streamed and non-streamed). It was not set anywhere before. llama-server already caches
+by default (the 2026-11-26 `llama.log` shows a 50 token prompt eval at task 31 and an
+`n_past` reuse at task 41), so this states the intent rather than switching anything on.
+`app._instructions` changed only its docstring. Signature of `render_system_prompt`
+unchanged.
+
+**Differs from the plan.** (1) When there is no retrieved context and no speaker role, the
+marker is left out, because nothing follows it. Those prompts come out byte for byte as
+before, which keeps the existing "the prompt ends with the length block" checks
+(`test_persona_cannot_override_fixed_blocks`, the e2e mode checks) valid. (2)
+`test_speaker_role_persona_context_preserves_invariants` compared the prompts up to the last
+blank line, which assumed the length block was last. It now checks that familiar and
+thinking prompts differ only in the length block. (3) `test_addressed_turn_carries_what_you_know`
+in `tests/test_app_knowledge.py` asserted context before persona. It now asserts persona,
+then marker, then context. (4) I added a test in `tests/test_upstream.py` for
+`cache_prompt`, a file the plan does not list.
+
+**Evidence and the expected live gain.** In the 2026-11-26 `llama.log` the addressed turns
+evaluated the whole prompt every time: 3,164 tokens in 1,185 ms (task 572), 3,184 tokens in
+840 ms (task 615), 3,108 tokens in 1,049 ms (task 914), 2,995 tokens in 1,037 ms
+(task 1075). With the shipped `config/persona.yaml` the stable part of the system prompt is
+now about 2,420 characters, and two prompts with different context and speaker share their
+first 2,469 characters.
+
+The plan expects this change to bring prompt eval under 800 tokens on the second
+addressed turn (the Task 14 check). It probably will not, on its own. The Gemma 4 chat
+template in the GGUF the laptop runs (`gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf`, read from
+its `tokenizer.chat_template`) writes the system text first and the tool declarations
+after it, inside the same system turn, and the conversation history after that. So the
+retrieved context, now at the end of the instructions, still sits in front of every tool
+declaration and the whole history, and llama re-reads all of it each turn. The brain's
+own tool specs are 2,327 characters of JSON, and the robot app adds its own tools on top.
+The reuse this change wins is the stable instructions: roughly 550 to 650 tokens
+(estimated at about 4 characters a token, not measured) of a
+3,000 to 3,400 token prompt, which is about 0.2 s at the logged prompt-eval rate. To get
+under 800 tokens, move the per-turn tail (everything below the marker) out of
+`instructions` and into the last input item, so the tools and history come before it.
+That changes what `_instructions` returns and how `with_instructions_and_tools` builds the
+request, which is beyond Task 6 as written. Lanes A and C also edit `app.py`, so it is
+left for Task 13 or Task 14 to decide once a live `llama.log` shows the real number.
+
+**Tests added.** `tests/test_persona.py::test_prompt_prefix_is_stable_across_contexts`,
+`tests/test_persona.py::test_prompt_still_contains_context_and_rules`,
+`tests/test_upstream.py::test_requests_ask_llama_to_reuse_its_prompt_cache`. Updated:
+`tests/test_persona.py::test_speaker_role_persona_context_preserves_invariants`,
+`tests/test_app_knowledge.py::test_addressed_turn_carries_what_you_know`.
+
+**Test runs.** The 18 test files that touch the prompt, the upstream or the instructions
+(e2e tiers 1 to 4 included) gave 445 passed and 12 failed. The same 12 fail the same way
+with this change stashed. They need gitignored repo notes and session files
+(`test_t1_f08_*`, `test_t1_f12_*`, `test_t2_f08_*`, `test_t2_f12_4`, `test_t3_01`,
+`test_t3_22`, `test_t4_07`) that this worktree does not have.
+
+## P37. Measure what the table feels (2026-12-09)
+
+**What changed.** `TurnTimer.mark_once(name)` records a mark the first time only, in ms
+since the turn started, and does not restart the running mark, so `generation_ms` keeps
+its meaning. The streaming generator in `app.responses` calls `mark_once("first_token")` at
+the first `response.output_text.delta` frame, so an addressed turn's timing record gains
+`first_token_ms` (brain request to first word). `create_app` now configures the root log
+handler once with `app.LOG_FORMAT` / `app.LOG_DATEFMT`, so every brain log line starts with
+local ISO wall-clock time (`2026-12-10T20:00:02.500 {...}`). It uses `logging.basicConfig`,
+which is a no-op when the root logger already has handlers (pytest), and the old
+`basicConfig(format="%(message)s")` in `main()` is gone, since it ran first and would have
+made the new one a no-op. In `scripts/run_s2s.py` the stream wrapper of
+`patch_responses_request` logs `LLM first text delta after N s` once per brain request, at
+the first non-empty `TextDelta`, so s2s.log has the first word on s2s's own clock. New
+`scripts/latency_report.py <run_dir> [--json]` prints, per addressed turn,
+`speech_end -> final transcript -> brain request -> first token -> response done` and the
+count of "speech during pending response: cancelled" inside the turn, then p50/p90 of
+speech_end to first token.
+
+**Definitions the report uses.** A turn is one VAD turn id in s2s.log (`turn=turn_N`); lines
+without a turn id belong to the turn named last. speech_end is the turn's first "Speech
+soft-ended", the moment the table first went quiet, so every reopen that follows counts
+against the reply. The final transcript is the turn's last "Transcription completed", the
+brain request the first httpx POST to `/v1/responses` after it, response done the first
+"Response done" after that. A turn is addressed when that response went out with
+`input_tokens > 0` (the brain asked llama), or when a timestamped ADDRESSED brain record
+lines up with its brain request within 1 s. The first token comes from, in order: the new
+run_s2s delta line; the brain record's `first_token_ms` (record time minus `total_ms` plus
+`first_token_ms`); for older logs, the first `ResponsesApiModelHandler: N s` line, which
+s2s's baseHandler writes at each LLM chunk it emits (a sentence or a tool call, so somewhat
+later than the first token). Each row says which source it used.
+
+**Differs from the plan.** (1) The plan names only the three s2s lines and the brain JSON.
+The report also reads the httpx POST, "Response done" and handler-chunk lines, because the
+chain needs a brain request and a response done, and the 2026-11-26 brain.log timing
+records have no timestamp, so they cannot be put on the s2s clock at all; for that run the
+report works from s2s.log alone. (2) `familiar_brain/cli.py` (`gate_report`, not in the
+plan's file list) parsed each brain log line as bare JSON and would have silently found no
+latency once lines carry a time prefix. It now parses the JSON after the prefix. (3)
+`tests/fixtures/s2s_turn53.log` is 120 real lines (s2s.log lines 5241 to 5360, 19:05:10.106
+to 19:05:30.772), copied unchanged. No player name from `config/players.txt` appears in it,
+so nothing was scrubbed (the name in Rocky's reply is a character, not on that list). It keeps
+the long dash speech_to_speech itself writes in its "Response done" lines, because the
+parser has to match the real format. `tests/fixtures/brain_turn53.log` is the
+matching brain.log stretch (lines 1893 to 1928); the test passes it in to show untimed
+records are skipped, not misread. (4) The run_s2s first-delta line matches s2s's
+`TextDelta` provider event by class name. A first version matched SDK
+`response.output_text.delta` events, passed a fake-based test, and would never have fired
+live: `ResponsesApiModelHandler._iter_stream_events` yields its own `TextDelta`,
+`ToolCall` objects. Checked against the real speech_to_speech 1.0.0 handler in the WSL
+s2s venv with a local fake brain: one line per stream.
+
+**The "Rocky, are you ready?" turn (turn_53).** The report on the fixture matches the
+plan's expectation: 2 cancellations (19:05:16.018 and 19:05:20.745), speech_end
+19:05:19.386, final transcript +2.664 s, brain request +2.795 s, first token +4.778 s
+(handler chunk), response done +5.592 s. Both cancellations threw away replies to the
+table talk before the question (the brain answered those lines IGNORE), and turn_53 also
+holds one "stale speculative turn" LLM cancel. Measured from the last soft-end, the end of
+the question itself (19:05:21.695), response done is 3.283 s later.
+
+**Before numbers, full 2026-11-26 run** (`data/logs/20261126-185149`, s2s.log only, first
+token from the handler-chunk line): 10 addressed turns, speech_end to first token
+p50 3.306 s, p90 8.332 s; speech_end to response done p50 4.218 s, p90 8.444 s;
+11 cancellations inside those 10 turns. brain.log holds 16 ADDRESSED records; the other 6
+never reached a "Response done" with input tokens, and their records carry no timestamp,
+so the report cannot place them. Lane rule: these numbers are recorded here, not in the
+before-and-after table, which Task 13 fills.
+
+**Tests added.** `tests/test_timing.py::test_first_token_recorded_once`,
+`tests/test_latency_report.py::test_latency_report_on_fixture`,
+`tests/test_latency_report.py::test_latency_report_prefers_timestamped_brain_and_delta_lines`,
+`tests/test_latency_report.py::test_brain_log_format_round_trips`,
+`tests/test_app_integration.py::test_addressed_turn_records_first_token_ms`,
+`tests/test_app_integration.py::test_create_app_timestamps_the_brain_log`,
+`tests/test_run_s2s.py::test_first_text_delta_is_logged_once_per_stream`,
+`tests/test_cli_label_report.py::test_gate_report_reads_timestamped_brain_log`.
+
+**Test runs.** The new tests plus the existing files for the changed modules (`test_timing`,
+`test_latency_report`, `test_run_s2s`, `test_cli_label_report`, `test_app_integration`,
+`test_app_expression`, `test_app_knowledge`, `test_app_learning`, `test_app_sight`,
+`test_companion_ui`): 114 passed, 3 skipped (the WSL-only s2s package tests).
+
+## P38. Table talk no longer cancels Rocky's reply (2026-12-09)
+
+**Hook points (Step 1),** read in the installed speech_to_speech 1.0.0
+(`~/.venvs/s2s/lib/python3.12/site-packages/speech_to_speech/` in WSL):
+
+- `VAD/vad_handler.py:247` `VADHandler._should_reopen_current_turn`, already wrapped by
+  `patch_vad_handler` (`scripts/run_s2s.py:92-151`). It decides reopen for
+  `_begin_pending_reopen_if_needed` (:272), `_ensure_turn_for_speech_start` (:334) and the
+  shorter continuation threshold in `_active_speech_min_ms` (:241). A reopen makes the
+  answered revision stale, which is the "LLM generation cancelled (stale speculative turn)"
+  line.
+- `VAD/vad_handler.py:657-665` puts `SpeechStartedEvent(...)` on the unit's
+  `text_output_queue` with `interrupt_response` left at its default, True
+  (`pipeline/events.py:36-42`, `Field(default=True, exclude=True)`, so it never reaches the
+  wire). s2s itself already sends `interrupt_response=False` for a late start (:806-815).
+- `api/openai_realtime/websocket_router.py:866-871` reads `in_response` and
+  `response_pending`, :880-884 computes `interrupt_enabled = text_msg.interrupt_response and
+  ...`, and :889-905 cancels, flushes and logs "speech during %s: cancelled, queue flushed"
+  (:901-905). The loop is a closure inside `create_app` (:498), so the only way in without
+  editing s2s is the event's `interrupt_response` field. `handlers/audio.py:165-171`
+  (`on_speech_started`) honours the same field before it cancels an active response.
+- The first text delta lives only in the local loop of
+  `LLM/base_openai_compatible_language_model.py:626-668` (`_consume_streaming`); the handler
+  keeps no per-turn state that the VAD or the router could read. So the plan's fallback
+  applies: the reply start is recorded in the existing `LMOutputProcessor` patch, keyed by
+  the response key, at the first `TTSInput` (`LLM/lm_output_processor.py:205-223`, only for
+  non-empty text in a response that wants audio). Text reaches it after the reopen grace
+  (`_flush` waits in `_turn_output_allowed`, :496-499) and, with `stream_batch_sentences=3`
+  (:173), usually as one chunk when a two-sentence reply has finished generating.
+- Live transcripts: `STT/transcription_notifier.py:42-92` puts `PartialTranscriptionEvent`
+  and `TranscriptionCompletedEvent` on the same `text_output_queue`.
+
+**What changed.** `scripts/run_s2s.py` has `patch_reply_protection(vad_cls, router_mod) ->
+bool`, applied in `apply_s2s_patches()` right after `patch_vad_handler`, with
+`speech_to_speech.api.openai_realtime.websocket_router` as `router_mod` (it supplies the
+event classes the router checks, so the file still imports nothing from s2s at load time).
+Per pipeline unit, a `_ReplyGuard` sits in front of `put` on the unit's `text_output_queue`,
+which the VAD, the transcription notifier, the LM output processor and the router all share.
+
+- `patch_lm_output_processor` now tells the guard when a response yields its first
+  `TTSInput`; that response's turn is protected from then on. Tool-only and empty
+  responses never yield one, so they are never protected.
+- While a reply is protected, `_should_reopen_current_turn` returns False for its turn, so
+  table talk starts a new turn instead of making the answer stale. Other turns reopen
+  exactly as before.
+- A `SpeechStartedEvent` put while a reply is protected goes out with
+  `interrupt_response=False`, so neither the router (:880-905) nor `on_speech_started`
+  cancels. The guard holds on to it.
+- Barge-in sends the held start again with `interrupt_response` True, the same turn,
+  revision and `audio_start_ms`, and `reopened=True` so the realtime service reuses that
+  input item. It fires when the live transcript of the held turn (partial or completed)
+  names the persona (whole word, any case, as the gate matches), or, checked after every VAD
+  chunk, when the reply has been speaking `FAMILIAR_BARGE_IN_AFTER_S` (default 1.0) and the
+  current speech has `FAMILIAR_BARGE_IN_MIN_MS` (default 700) of active audio
+  (`_current_active_speech_duration_ms`). It fires once, and the reply is not protected
+  after it.
+- Protection ends when a non-empty transcript completes for another turn (that line gets
+  its own response, which is not protected), when a newer reply starts, at barge-in, and
+  in `on_session_end` (a new session numbers its turns from `turn_1` again).
+- Names come from the persona file `config/brain.toml` names (`[paths] persona`), name plus
+  aliases, the same list the gate uses. The thresholds come from a new `[barge_in]`
+  section (`after_s = 1.0`, `min_ms = 700`, `familiar_brain.config.BargeIn`), and the two
+  environment variables the plan names override it for one launch. If either file cannot be
+  read, s2s still starts: default thresholds, no names, and a warning.
+- `scripts/start_all.sh`: `--smart_turn_max_wait_ms 800` (was 1200);
+  `--unanswered_reopen_ms 1500` unchanged.
+
+**Differs from the plan.** (1) Reply start is the plan's fallback (Step 1, above), not the
+first text delta. It comes later: after the reopen grace, and with three-sentence batching
+usually when the whole reply has been generated, so table talk while llama is still
+writing the reply can still cancel it. (2) `familiar_brain/responses_api.py` is unchanged.
+The `TTSInput` the LM output processor already sees is the marker: it exists only for
+spoken text, never for the brain's `idle_do_nothing` or empty responses. (3) The plan
+does not say when protection ends; the rules above are mine. A known gap follows from
+them: once the table finishes a new line during the reply, the next speech start can
+cancel the rest of the reply again. (4) The two thresholds live in `config/brain.toml` as
+well as the environment, per the Global Constraints. (5) Extra tests beyond the plan's
+four: protection ending, the persona names, `brain.toml` thresholds, the `[barge_in]`
+config section, and the `start_all.sh` grace.
+
+**What this does and does not reach, measured on the 2026-11-26 run.** In
+`data/logs/20261126-185149/s2s.log`, 0 of the 1,045 "speech during pending response", 1
+"speech during response" and 476 "stale speculative turn" cancellations fell between a
+spoken reply's `ASSISTANT:` text and its "Response done". The only "speech during response"
+(19:13:57.479) cut an empty response. All of them came before a reply had any text, which
+the plan's rule leaves alone on purpose: the brain decides IGNORE or ADDRESSED and only a
+reply's text marks it as worth protecting. So on that night's traffic this patch would
+have saved no logged cancellation. The shorter grace touches more: 1,203 segments ended
+"Smart Turn: incomplete" and each waited 1200 ms, now 800 ms.
+
+**The client must not hear a held start (review fix).** `interrupt_response` never reaches
+the wire, and `handlers/audio.py:165-213` (`AudioHandler.on_speech_started`) answers every
+`SpeechStartedEvent` with `input_audio_buffer.speech_started`. The `--native-robot` client
+used on 2026-11-26 (`stack.log:7`) treats that as a barge-in:
+`reachy_familiar/audio_bridge.py:478-500` clears the robot's audio buffer, sets
+`_barge_in_muted` and drops every output audio delta until the next `response.created`. So
+the first version still let table talk silence Rocky on the robot, while s2s kept
+generating a reply nobody heard and the latency report showed no cancellation. Now
+`_ReplyGuard.put` marks a held start (`_familiar_held`, a private attribute, so it is not
+serialised), and the new `patch_held_speech_start(audio_handler_cls) -> bool`, applied in
+`apply_s2s_patches()` before any `RealtimeService` exists (the service binds
+`self.audio.on_speech_started` in its constructor, `service.py:321`), wraps
+`AudioHandler.on_speech_started`: it still starts or reuses the input item, and for a
+marked start drops only the `input_audio_buffer.speech_started` event. The barge-in start
+is not marked, so a real interruption still mutes the client, and with the held start kept
+off the wire it is the only `speech_started` the client gets for that speech. s2s's own
+`interrupt_response=False` starts (:806-815) are not marked and still go out. This is a
+second patch function beside `patch_reply_protection`, whose plan signature stays as it
+is. No client and nothing on the robot changed. Checked against the real s2s in WSL: a
+marked start through a real `RealtimeService.dispatch_pipeline_event` produced no server
+event and set the speculative turn; the reopened barge-in start then produced
+`input_audio_buffer.speech_started`.
+
+**Other review points.** (a) Barge-in on a name first seen in a completed transcript does
+not lose the addressed line. In the installed 1.0.0, `TranscriptionNotifier.process` only
+puts `TranscriptionCompletedEvent` on `text_output_queue` and yields nothing
+(`STT/transcription_notifier.py:80-105`); the LLM request is queued by the realtime service
+when the router dispatches that event (`service.py:633-684`). The guard puts the barge-in
+start ahead of the completed event on the same queue, so the router's cancel, which flushes
+`text_prompt_queue` and bumps `cancel_scope`, runs first; its flush of `text_output_queue`
+keeps the completed event (`_keep_user_text_event`) and puts it back at the front, and the
+line's request is then queued under the new generation. A test pins the queue order.
+(b) `persona_names` now imports `familiar_brain.persona` (which needs PyYAML) inside its
+`try`, so a missing module falls back to "no names" with a warning instead of stopping s2s.
+`_barge_in_thresholds` imports only `familiar_brain.config`, which is standard library only
+and in the same package as the unconditional `familiar_brain.stack_health` import, so it is
+left as it was. (c) Protection still lasts until another turn's line completes, a newer
+reply starts, barge-in, or the session ends; the end of playback is only known inside the
+router. With the held start now kept off the wire, speech after the reply has ended no
+longer sends the client a duplicate `speech_started`. (d) The "completed crosstalk line
+ends protection" rule stays: while a reply is protected every speech start goes out with
+`interrupt_response=False`, which would also stop the router from cancelling the pending
+responses of ignored table lines, the normal stitching the plan says must not change. The
+cost, a shorter protected window at a noisy table, is the known gap under "Differs from the
+plan" (3).
+
+**Checked against the real speech_to_speech 1.0.0** in the WSL s2s venv, no models loaded:
+`apply_s2s_patches()` patched the real `VADHandler`. A real `LMOutputProcessor` turned a
+text chunk into a `TTSInput` and started protection. Reopen of the answered turn was
+then refused, a real `SpeechStartedEvent` for the crosstalk went out with
+`interrupt_response=False` (its wire form has no such field), and a real
+`PartialTranscriptionEvent` "Rocky stop" produced a second `SpeechStartedEvent`
+(`interrupt_response=True`, `reopened=True`, same turn). The router and service paths that
+read the flag were read, not run.
+
+**Tests added.** `tests/test_run_s2s.py`: `test_crosstalk_does_not_cancel_started_reply`,
+`test_named_interruption_still_cancels`, `test_long_interruption_cancels_after_grace`,
+`test_ignored_turn_reopen_unchanged`, `test_protection_ends_when_the_table_finishes_a_new_line`,
+`test_persona_names_come_from_the_persona_brain_toml_names`,
+`test_barge_in_thresholds_come_from_brain_toml`; from the review fix,
+`test_held_start_sends_no_speech_started_to_the_client`,
+`test_name_in_completed_line_barges_before_the_line`,
+`test_persona_names_survive_an_unimportable_persona_module` and the WSL-only
+`test_real_held_start_sends_no_speech_started_to_the_client`. `tests/test_config.py`:
+`test_barge_in_section_is_optional_with_defaults`, `test_barge_in_section_loads_when_present`.
+`tests/test_start_all_vad_args.py`: `test_start_all_reply_grace_after_an_incomplete_turn`
+(skipped on Windows; run in WSL, failed on the old `start_all.sh`, passes now).
+
+**Test runs.** All new tests failed first for the missing feature. On Windows,
+`test_run_s2s`, `test_config`, `test_start_all_vad_args`, the brain test files that read
+`brain.toml` (`test_app_*`, `test_companion_ui`, `test_learning`,
+`test_native_robot_and_profiles`, `test_r4_checkpoint`, `test_replay`, `test_speaker_id`,
+`test_upstream`), `test_latency_report` and e2e tiers 1 and 2: 394 passed, 5 skipped and
+9 failed. Those 9 (`test_t1_f08_*`, `test_t1_f12_*`, `test_t2_f08_*`, `test_t2_f12_4`) fail
+the same way with this change stashed, because they need gitignored notes and session files
+this worktree does not have. In WSL with the s2s interpreter (pytest borrowed from the
+brain venv), `tests/test_run_s2s.py` gave 20 passed, which includes the three real-s2s tests
+that are skipped on Windows. `tests/test_start_all_vad_args.py` with the brain venv: 2 passed.
+After the review fix: the held-start and persona tests failed first (missing
+`patch_held_speech_start`; `ModuleNotFoundError` escaping `persona_names`); the queue-order
+test passed at once, as it pins existing behaviour. Then on Windows `test_run_s2s`,
+`test_start_all_vad_args` and `test_config`: 27 passed, 6 skipped; in WSL with the s2s
+interpreter, `tests/test_run_s2s.py`: 24 passed, including the four real-s2s tests.
+
+## P39. Show Rocky heard you, at once (2026-12-09)
+
+`Choreographer.for_addressed` now gives every addressed turn one gesture unless the gesture
+gap (or a zero expressiveness) blocks it: the rule mood or the mood call's answer when there
+is one with a gesture, otherwise the new `ack` mood (`motion.ACK_MOOD`). A rule or call answer
+of `attentive` (a roll, a plain request) counts as no mood and gets the ack. The ack is an
+ordinary gesture: it goes through `_gated`, so it spends `min_gesture_gap_s` (6 s in
+`brain.toml`) like any other and blocks a table reaction inside that gap. No new `brain.toml`
+tunable: the ack lives in the persona, as every other gesture does.
+
+**Which emotion.** The app's `play_emotion` tool (`reachy_mini_conversation_app`,
+`tools/play_emotion.py` on GitHub main, read 2026-12-10) loads
+`pollen-robotics/reachy-mini-emotions-library` and resolves an argument as an exact move name
+from its allowed set first, then as an intent (`attentive` resolves to `attentive1`, then
+`attentive2`; `yes_understanding` to `understanding2`), else a random curated move. Durations
+read from the Hub dataset, last value of each move's `time` array, read only:
+
+| move | s | what the dataset says it is |
+|---|---|---|
+| inquiring1 | 2.14 | asks for more detail |
+| success1 | 2.26 | task done |
+| surprised1 | 2.48 | surprise |
+| inquiring2 | 2.58 | lighter questioning |
+| understanding2 | 2.62 | a nod: understood and agree |
+| inquiring3 | 2.92 | asks a question |
+| yes1 | 3.40 | a long affirmative nod |
+| understanding1 | 3.94 | a nod: understood |
+| attentive1 | 4.28 | listening, keep talking |
+| attentive2 | 6.46 | listening while someone talks |
+
+`ack` maps to `play_emotion:yes_understanding`, which the app plays as `understanding2`, a
+2.62 s nod. Differs from the plan's wording:
+the shortest move named attentive is `attentive1` at 4.28 s, the move that ran over every
+reply until TJ asked what the constant emotes were (the docstring of the old
+`test_a_plain_reply_plays_no_emotion_over_speech_and_spends_no_gap`), and the plan itself
+asks for a nod. `inquiring1` is shorter but is not in the app's allowed move set, so the app
+would play a random move, and it means "tell me more". The intent is sent rather than the
+move id because the shipped persona uses intents only
+(`test_shipped_example_persona_is_rocky_with_intent_gestures`, which now also allows
+`yes_understanding`). The same resolution, with `yes_understanding` mapped to
+`understanding2` and `understanding2` in the allowed set, is in the app's v1.0.1 tag, the
+oldest release that test names. The robot's own `reachy_familiar` app does not know the
+intent and would play `attentive1` for it.
+
+**Persona.** `config/persona.example.yaml` and this worktree's gitignored
+`config/persona.yaml` gain the `ack` line. TJ's live `config/persona.yaml` was not edited.
+With no `ack` line the code falls back to the persona's `attentive` gesture (the plan says
+`play_emotion:attentive`; TJ's live persona maps `attentive` to exactly that, so it nods with
+`attentive1` until this line is added under `gestures:`):
+
+```
+  ack: play_emotion:yes_understanding
+```
+
+**Gaze.** The plan says the `("track", True)` from Task 3 goes out on the same turn. Task 3
+is in lane A, so only the gesture side is tested here. With today's attention,
+`test_a_plain_addressed_reply_makes_no_mood_call_and_nods` shows the first addressed turn
+carrying the tracking-on toggle and the nod together, ahead of the reply text.
+
+**Tests added** in `tests/test_motion.py`: `test_plain_addressed_line_gets_ack`,
+`test_mood_rule_still_wins_over_ack`, `test_ack_respects_gesture_gap`, and one beyond the
+plan, `test_ack_falls_back_to_attentive_without_mapping`. The first, third and fourth failed
+first (no gesture); `test_mood_rule_still_wins_over_ack` passed at once, since it pins
+existing behaviour. Tests that pinned the old "a plain reply plays nothing" policy, changed
+to expect the nod: in `tests/test_motion.py`
+`test_a_plain_reply_plays_no_emotion_when_the_call_fails_or_answers_nonsense` (now
+`test_a_plain_reply_nods_when_the_call_fails_or_answers_nonsense`),
+`test_a_plain_reply_plays_no_emotion_over_speech_and_spends_no_gap` (now
+`test_a_plain_reply_nods_once_per_gesture_gap`),
+`test_a_greeting_plays_welcoming_and_a_plain_reply_still_plays_nothing` (now
+`..._and_a_plain_reply_nods`), and one assertion each in
+`test_addressed_rule_hit_wins_and_skips_the_mood_call` and
+`test_a_rule_mood_with_no_gesture_is_left_to_the_call`; in `tests/test_app_expression.py`
+`test_a_plain_addressed_reply_makes_no_mood_call_and_plays_no_emotion` (now `..._and_nods`)
+and `test_a_greeting_to_rocky_waves_but_a_request_after_hey_does_not` (now
+`..._only_nods`); in `tests/test_app_integration.py` the first assertion of
+`test_a_revised_line_carries_the_preface_its_superseded_version_took`; in
+`tests/test_persona.py` the intent set of
+`test_shipped_example_persona_is_rocky_with_intent_gestures` gains `yes_understanding`.
+
+**Replay** of the full 2026-11-26 session with this worktree's `config/persona.yaml` (with
+the ack line): 17 gestures, 5.97 per hour (was 12, 4.21), mood counts ack 5, alarmed 5,
+amused 5, sad 1, cheer 1, `max_gestures_in_any_60s` 3 (was 2). Five of the ten replayed
+addressed lines nod; with both gaps set to 0 all ten do, so the other five fell inside the
+6 s gesture gap.
+
+**Test runs.** New tests failed first as above. Full suite on Windows with the change:
+16 failed, 863 passed, 14 skipped, 2 deselected; one failure was
+`test_shipped_example_persona_is_rocky_with_intent_gestures` on a first pick of the move id
+`understanding2`, fixed by switching to the intent. The other 15 (`test_r3_nephria.py`
+three, e2e tiers 1 to 4 twelve) fail the same way with this change stashed: they need
+gitignored notes and session files this worktree does not have (see P38). Final run of
+`test_motion`, `test_persona`, `test_app_expression`, `test_app_integration`,
+`test_replay`, `test_behavior`, `test_llm`, `test_responses_api`, `test_companion_ui`,
+`test_native_robot_and_profiles`, `test_speaker_id`, `test_upstream`,
+`test_wake_and_reachy_app`, `test_r4_checkpoint`: 233 passed.
+
+<!-- end of lane B section -->
+
+### Lane C: expression and voice (Tasks 10 to 12)
+
+Entries P40 to P42.
+
+## P40. Reactions that understand the line, without an LLM call (2026-12-09)
+
+New `familiar_brain/mood_match.py`: `MoodMatcher(embed, prototypes, *, threshold=0.62,
+margin=0.04)`, called with a line, answers a mood in `REACTION_MOODS` or `"none"`. It embeds
+every example line once at construction, takes each mood's closest example by cosine
+similarity, and answers the top mood only when that similarity is over `threshold` and beats
+the next mood's by at least `margin`. `load_prototypes(path)` reads
+`config/mood_prototypes.yaml`. `REACTION_MOODS` in `motion.py` now ends with `curious`,
+`joyful`, `angry` (the persona already maps them). `app.py` builds the matcher on the
+embedder the knowledge store already holds loaded and passes it to the Choreographer as
+`reaction_classifier` when `[motion] reaction = "embed"`. New `[motion]` keys, in
+`config.py` and `config/brain.toml`: `reaction` ("rules" or "embed"; anything else fails at
+load), `reaction_threshold`, `reaction_margin`, `mood_prototypes`. `replay()` takes an
+optional `reaction_classifier` (default None, so the existing replay is unchanged), and
+`scripts/replay_session.py --reaction-embed` builds the matcher with bge-small and the
+`[motion]` values.
+
+`config/mood_prototypes.yaml`: 88 lines, 10 to 12 per mood, written from real lines of the
+2026-11-26 session with every player and character name removed. Two passes changed the
+first draft after reading what each example line won on the full session: examples that
+carried dice numbers or table filler ("Twenty three and twenty seven to hit", "Okay, you're
+good. Let's go.", "Pardon me? What?") matched rules talk and logistics, so they were
+rewritten around the feeling and the numbers dropped; and 7 lines were added for scenes the
+session has few of (a death, a betrayal, a kill, treasure, a monster landing).
+
+Differs from the plan, or fills a gap it left:
+- `config/brain.toml` sets `reaction_threshold = 0.72`; the class and `config.py` keep the
+  plan's 0.62. bge-small similarities run high: the median best-example similarity over the
+  session's 742 distinct table lines of 5 or more words is 0.63, so at 0.62 the matcher fired
+  on 210 of them. Reading the lines that cleared each cut: above 0.72 nearly all are dramatic
+  table moments; between 0.66 and 0.72 about two thirds are logistics ("Uh and just go back
+  to my drink", "We're gonna come back to you", "It's also a good one"). The margin stays 0.04.
+- `config.py` defaults `reaction` to "rules", so a brain.toml without the key (and every
+  test config) behaves as before; `config/brain.toml` turns it on with "embed".
+- A mood name in the prototypes that is not in `REACTION_MOODS` raises `ValueError`, so a
+  typo cannot leave a mood silently dead.
+- If both `reaction = "embed"` and `llm_reaction = true` are set, embed wins. The LLM path is
+  otherwise untouched, but it now offers the model all 8 reaction moods while
+  `REACTION_INSTRUCTION` still describes 5 (it is off in brain.toml).
+- As with an LLM "none", a matcher "none" on an AMBIENT line suppresses the alarmed
+  fallback. The 2026-11-26 session has no AMBIENT lines, so the replay is not affected.
+- Tuning used the same session the examples were written from, so its numbers flatter the
+  matcher: many of the 70 lines it fires on are the lines the examples were drawn from, or
+  revisions of them. The earlier session of that night, `20261126-185453-dfb45e` (193 lines, not used for the
+  examples), is the held-out check below.
+- Known gap: a narrated death not like any session line ("The old captain is dead. We buried
+  him at sea this morning.") scores sad 0.67 with a clear margin, under 0.72, so it stays
+  quiet. Lowering the threshold to catch it lets the logistics band above through. Task 11
+  can revisit with the liveliness targets.
+- This shell has `SSL_CERT_FILE` pointing at a missing miniconda `cacert.pem`, which makes
+  sentence-transformers fail before it reads the cache. bge-small is cached on Windows; the
+  slow test and the replays below ran with `SSL_CERT_FILE` unset and `HF_HUB_OFFLINE=1`.
+
+Numbers (replay with `--reaction-embed`, `config/brain.toml`, `config/persona.yaml`; the
+"before" figures are the same command without the flag):
+- Full session `20261126-191123-88fd8f`: 65 gestures, 22.8 an hour (before 12, 4.21); scared
+  11, alarmed 12, sad 10, curious 8, amused 8, cheer 6, angry 5, joyful 5; at most 4 in any
+  60 s. The matcher clears the cut on 70 of the 742 distinct table lines of 5 or more words.
+- Held out, `20261126-185453-dfb45e`: 4 gestures, 17.8 an hour (before 2, 8.9). It fires on 2
+  of 98 distinct eligible lines: a lettuce joke (amused) and a threat at the table (angry).
+- Sample fixture: 12 gestures, 37.0 an hour (before 1).
+- Small talk: "pass the chips" 0.62, "I got Taco Bell before this" 0.60, "okay" 0.66,
+  "yeah" 0.62, all under 0.72; the last two have under 5 words and never reach the matcher.
+- Cost: about 24 ms a line on the laptop CPU; the model load (12.2 s) is the store's, paid at
+  start-up.
+
+Tests added in `tests/test_mood_match.py`: `test_obvious_lines_map_to_moods`,
+`test_small_talk_is_none`, `test_margin_blocks_ambiguous`, `test_threshold_blocks_weak_matches`,
+`test_answers_are_reaction_moods`, `test_unknown_mood_in_prototypes_fails_loudly`,
+`test_shipped_prototypes_cover_every_reaction_mood`, `test_shipped_prototypes_name_no_player`
+(skips without `config/players.txt`), `test_config_defaults_keep_rules_and_brain_toml_turns_embed_on`,
+`test_an_unknown_reaction_kind_fails_loudly`, `test_app_wires_the_matcher_when_reaction_is_embed`,
+and the slow `test_real_model_maps_table_lines` (bge-small, brain.toml threshold and margin).
+The fast tests use a keyword embedder with known geometry. In `tests/test_replay.py`:
+`test_replay_passes_lines_to_a_reaction_classifier`,
+`test_cli_reaction_embed_flag_uses_the_mood_matcher`. `tests/test_motion.py`
+`test_reaction_moods_are_the_narration_reactions_and_cheer` now expects the 8 moods.
+
+## P41. Tune liveliness against the real night (2026-12-09)
+
+`config/brain.toml` `[motion]`: `reaction_gap_s` 10 to 20, `reaction_threshold` 0.72 to
+0.60, `reaction_margin` 0.04 to 0.01; `min_gesture_gap_s` stays 6. `config/mood_prototypes.yaml`:
+21 of the 88 example lines reworded, and a new `none` entry of 23 lines of table talk that
+should play nothing (dice sums, turn order, distances, skill checks, drinks, phones).
+`familiar_brain/mood_match.py`: `MoodMatcher` accepts that `none` key and treats it like a
+mood, so a line closest to a `none` example answers none and a mood must beat it by the
+margin; nothing else in the class changed. `familiar_brain/motion.py`: the crit rule no
+longer reads "Critical Role" (the show) as a crit. New `scripts/embed_replay_fixture.py`
+stores bge-small vectors for the sample fixture and the prototypes in
+`tests/fixtures/session_20261126_sample_bge.npz` (297 lines, float16, 229 KB), so the
+liveliness test runs the real `MoodMatcher` on the real model's vectors in about a second,
+deterministically, with no model load. A stored-vector replay of the sample gives the same
+report as the live-model replay (37.0 an hour before, 83.2 after).
+
+Differs from the plan, or fills a gap it left:
+- The plan names the two gaps and the threshold. Raising the gap and lowering the threshold
+  alone could not reach 40 an hour on the full session: at margin 0.04, even threshold 0.56
+  gave 34.8 an hour (with a draft of the `none` examples), as the margin between two moods
+  blocked more lines than the threshold did, and each threshold step mostly let in logistics.
+  So the margin was lowered too, and the `none` examples were added to do the
+  filtering the threshold and margin did before. That needed the one-line change in
+  `mood_match.py`; `config.py` keeps the Task 10 defaults (0.62, 0.04).
+- The `none` lines and the rewordings come from reactions that misfired on this same session,
+  so the full-session numbers flatter the matcher. The held-out session (below) is the check.
+- The full session and the fixture cannot both sit at 50 to 80 an hour. The span of the full
+  session (10,255 s) includes 4,366 s in which no line reached the brain: 59 min from 20:33
+  and 14 min from 19:51 local. `s2s.log` has no transcription in the long one, only pool polls
+  and then "connection open", so the robot link was down. Across every setting tried the
+  sample's rate was about 1.9 times the full session's, so 50 on the full session puts the
+  sample near 95. The shipped values give 43.2 on the full session (75.2 an hour over the
+  time the brain was hearing lines) and 83.2 on the sample.
+- Lane B's `ack` is not in this branch. The sample has 5 addressed lines and none gestures
+  today, so the ack can add up to 5 there (up to 98.6 an hour, over 90) and about 10 on the
+  full session (about 46.7). If Task 13 sees the sample over 90, `reaction_threshold = 0.62`
+  gives, before the ack, 36.9 on the full session, 67.8 on the sample and 71.2 held out.
+- `test_shipped_prototypes_cover_every_reaction_mood` now expects the 8 moods plus `none`; the
+  8 to 12 lines rule applies to the moods only.
+
+Forty random fired reactions (Python `random.Random(0)`, from the full replay during tuning:
+threshold 0.58, margin 0.02, reaction gap 18, 125 gestures). Plainly wrong, with the fix;
+names are left out:
+1. amused, keyword rule: "what's that critical role thing on Prime?". The crit rule matched
+   "critical". Fix: `crit(ical)?(?! role)` in `TABLE_RULES`.
+2. curious: "Uh [name] and [name]. Um". Fix: `none` example "Um, yeah, those two. Um."
+3. curious: "it's not even in gift format when I do it this way, it's fine" (phone talk, 0.580).
+   Fix: `none` example about a phone format; threshold now 0.60.
+4. angry: "You can't do that. That's okay. That's okay." From "Whatever. Shut up.", reworded
+   to "Shut up. Just shut up already."
+5. scared: "Up on the roof of the odds." Fix: `none` example "You're up on the roof, by the door."
+6. joyful: a creature "gilding ... covered in barnacles". The gold examples were reworded
+   ("We're rich! We're so rich!"; "He's like a kid in a candy shop." became "He's so happy,
+   like a kid on his birthday."). Not fixed: it still
+   wins joyful through "You open the chest and find a pile of treasure.", which the slow
+   real-model test needs for a chest of gold.
+7. sad: "are you stepping away from the blackjack table?" From "You would probably leave her
+   to die?", reworded to "She is going to die and we can't save her."
+8. alarmed: relationship banter ("the first one that actually wanted to sleep with [name]").
+   From "He betrayed us. He was a traitor the whole time.", reworded to "It was a betrayal.
+   He was a traitor all along."
+9. cheer: "Thunderclap, there is no damage". From "You took that hit like it was nothing.
+   Let's go!", reworded to "You did it! Let's go!"
+10. curious: "I've witnessed the time as well. I have noted at one time." From "Am I familiar
+    with that sigil?", reworded to "What is that symbol? Have I seen it before?"
+After the fixes, lines 2, 3, 4, 5, 7, 8, 9 and 10 answer none and line 1 hits no rule.
+The other 30 were right or a plausible glance (a laugh, "Ooh, we did it", a man pulling a
+club, the counterspell reveal). Two earlier passes over every fired reaction, at thresholds
+0.64 and 0.62, made the other rewordings and most of the `none` lines.
+
+A second draw of 40 (`random.Random(1)`) on the shipped values still finds 9 plainly wrong,
+left as they are: names only (angry), "a couple hundred people, mostly nobility" (joyful),
+"your mother is" (scared), "He's a very suave" (joyful), "Like the hard channel off" (cheer),
+a thank-you about getting paid (sad), a D&D purse for Christmas (sad), "head in the direction
+of where I last saw [name]" (cheer), "Uh on a a total" (angry). So about one reaction in
+four or five is a wrong mood at this rate; most of those are fragments and run-ons with
+little in them. Raising the threshold trades them for fewer reactions (see above).
+
+Numbers (`scripts/replay_session.py --reaction-embed`, `config/brain.toml`, `config/persona.yaml`,
+live bge-small; "before" is the P40 configuration):
+
+| run | gestures | gestures_per_hour | top mood share | max_gestures_in_any_60s |
+|---|---|---|---|---|
+| full session, before | 65 | 22.8 | 0.18 | 4 |
+| full session, after | 123 | 43.2 | 0.19 (scared 23) | 3 |
+| sample fixture, before | 12 | 37.0 | 0.33 | 4 |
+| sample fixture, after | 27 | 83.2 | 0.26 (scared 7) | 3 |
+| held out `20261126-185453-dfb45e`, before | 4 | 17.8 | 0.50 | 2 |
+| held out, after | 17 | 75.6 | 0.29 (curious 5) | 3 |
+
+Full session moods after: scared 23, amused 22, curious 17, joyful 14, alarmed 14, sad 13,
+angry 10, cheer 10. Without `--reaction-embed` (rules only) the full session now gives 11
+gestures, down from 12: the Critical Role line. The narrated death P40 could not catch ("The
+old captain is dead. We buried him at sea this morning.") now answers sad.
+
+Tests added: in `tests/test_replay.py`, `test_replay_liveliness_targets` (sample fixture,
+brain.toml values, real `MoodMatcher` on the stored vectors: 40 to 90 an hour, no mood over
+45%, at most 4 in any 60 s) and `test_stored_vectors_cover_the_sample_and_the_prototypes`
+(fails naming the first line to re-embed); in `tests/test_mood_match.py`,
+`test_none_prototypes_veto_a_mood`; in `tests/test_motion.py`,
+`test_critical_role_the_show_is_not_a_crit`. The slow `test_real_model_maps_table_lines`
+passes on the new prototypes and values.
+
+## P42. Rocky speaks like a creature, and answers what was asked (2026-12-09)
+
+`familiar_brain/responses_api.py`: new `clean_spoken(text) -> str` drops parenthesised and
+asterisked stage directions (an unclosed one to the end of the text) and a leading
+"Telepathically,", then tidies the spaces left behind. `SpokenFilter` applies it to a stream
+of deltas: text after a still-open "(" or "*" is held until it closes, and the start of a
+reply is held while it could still become "Telepathically", so a direction split across
+deltas is caught. `clean_spoken_frames(frames)` wraps the upstream SSE frames; `app.py`'s
+streaming generator now iterates `clean_spoken_frames(upstream.stream(...))`. Deltas that
+clean to nothing are dropped, and so is a message item with no text left, so a reply that
+was only a stage direction goes out as an empty response, is logged at INFO ("reply was
+only stage directions, spoken as nothing"), and does not count as spoken (no `mark_spoke`,
+no follow-up window). The two real replies: "(Rocky remains motionless, observing the
+sudden surge in vocal volume and kinetic energy.)" (s2s.log, 19:05:48) becomes nothing;
+"Telepathically, I signal my readiness, Brokk." (19:13:31) becomes "I signal my readiness, Brokk."
+
+`familiar_brain/persona.py`: the two rules, in the plan's words, in the fixed part of the
+prompt. "Say only words Rocky speaks aloud. Never describe your own actions, never use
+brackets, never say 'telepathically'." opens the "Fixed rules that override anything above"
+block; "When asked to roll, call the roll tool and then say the result in one short
+sentence." ends the roll tool block. Both are string definitions only; the line that joins
+the blocks, which Lane B reorders for the stable prefix, is untouched.
+
+`familiar_brain/gate.py`: an introduction is a naming and so ADDRESSED: "this is Rocky",
+"meet Rocky", "say hi/hello (to) Rocky" when the name ends its clause, and "Rocky, say
+hi/hello". It is checked before the adjective rule, because "This is Rocky." read as the
+copula adjective ("the path is rocky.") and was ignored four times at 19:42. "This is
+rocky terrain." still reads as the adjective.
+
+`config/lexicon.tsv`: `Roggy` added as a variant of Rocky. Searched: every word in the full
+session log (1,438 lines) and the `Live:`/`USER:` lines of `s2s.log` starting ro-, ra[ck]-,
+ri[ck]-, rog-, rok-, "rock + word", plus lucky, hockey, rocco. Found:
+- "Roggy say hi." (19:42:54, 32 s after "This is Rocky."; the Evidence section's "Rocky,
+  say hi"). Added. With it the line reaches the gate as "Rocky say hi." and is ADDRESSED.
+- "Actually, Rock dear (or deer), will you feature/theater and get me a refresher?" (19:38:40,
+  about twenty partials in s2s.log). Not added: "Jill was Rock's character" earlier in the
+  session shows Rock is also a person's name at that table, and two words cannot be mapped
+  safely by this lexicon.
+- Rocco (19:33, an invitation handed to a character), Rocka and Raka (Thraka), rocket and
+  rocketed (the word): not the familiar.
+The comment "Rocky needs no entry: it transcribes cleanly." is replaced with these findings.
+
+Differs from the plan, or fills a gap it left:
+- The speech rule renders the persona name (`f"... words {p.name} speaks aloud ..."`), so it
+  is the plan's exact sentence for Rocky and does not name Rocky in a prompt for another
+  persona.
+- A rule against stage directions was taken out after the 2026-09-16 live measurements
+  (every wording then made Gemma write movement calls as text). This wording is new and not
+  measured live; the comment in `persona.py` and the docstring of
+  `test_fixed_blocks_carry_no_rule_against_stage_directions` now say so. That test still
+  passes, since none of its phrases appear. Task 14 must try a movement request ("Rocky,
+  look to your left") as well as a roll, and `clean_spoken` stays as the backstop either way.
+- Square brackets are not stripped; the plan names parentheses and asterisks. A real
+  parenthetical such as "a 17 (12 plus 5)" is dropped too.
+- The message item (`response.output_item.done`, which speech-to-speech keeps as the
+  assistant turn in its history) is cleaned as well as the deltas, so the history does not
+  teach the model its own stage directions. `response.output_text.done` and the text inside
+  `response.completed` are left as llama sent them: speech-to-speech does not read them
+  (docs/protocol-notes.md 2). The non-streaming path (warmup, compaction) is not filtered.
+- The introduction rule also wakes Rocky on a DM line ending "this is Rocky." about terrain.
+  Accepted: the plan asks for introductions to be addressed.
+
+Numbers: `scripts/replay_session.py` on the full 2026-11-26 session (rules only, no lexicon in
+the replay) gives `addressed` 15, up from 10: the four "This is Rocky." revisions and one
+follow-up inside the window they open.
+
+Tests added: in `tests/test_app_integration.py`, `test_clean_spoken_strips_stage_directions`
+(the two real replies plus asterisks, a mid-sentence and an unclosed parenthesis),
+`test_clean_spoken_handles_split_delta` (a parenthesis and "Telepathically," each split
+across deltas, through the app's stream), `test_stage_direction_only_reply_is_spoken_as_nothing`,
+`test_roll_request_offers_roll_tool` (with `config/persona.example.yaml`, the request to
+llama for "Rocky, can you roll the dice?" offers `roll` and carries the rule); in
+`tests/test_gate.py`, `test_introduction_is_addressed` (8 lines including the real 19:42
+segment), `test_misheard_name_from_real_session_is_addressed` ("Roggy say hi." through the
+shipped lexicon) and "This is rocky terrain." in the adjective list; in
+`tests/test_persona.py`, `test_prompt_has_speech_rules`. `tests/test_r3_nephria.py` has 3
+failures in this worktree before and after the change: they need gitignored files under
+`data/notes/` that only the main checkout has.
+
+<!-- end of lane C section -->
+
+### Integration (Task 13)
+
+Entry P43.
+
+## P43. Integration, whole-branch review and a lost log (2026-12-10)
+
+**Merges.** Lanes A, B and C merged into `rocky-gaze` in that order. Conflicts were all two
+lanes adding beside each other (`[gaze]` and `[barge_in]` in brain.toml, config.py and
+test_config.py; imports in app.py and replay.py; new tests at the end of
+test_app_integration.py); both sides were kept. One semantic clash:
+`test_gaze_disabled_keeps_always_on` (lane A) expected nothing on an addressed turn, and lane
+B's acknowledgement now sends the nod; it now expects exactly that nod and still checks for no
+tracking toggle and no move_head.
+
+**Liveliness retune.** With Task 9's nod the sample replay reached 92.4 gestures an hour, over
+the 90 ceiling of `test_replay_liveliness_targets`. A sweep over reaction_threshold
+(0.60, 0.61, 0.62), reaction_margin (0.01, 0.02) and reaction_gap_s (20, 22, 25) on the sample,
+the full session and the held-out session picked reaction_threshold 0.61 with the rest
+unchanged: sample 86.3, full 42.1, held-out 71.2 an hour, top mood at most 31%, at most 4 in a
+minute. TJ's gitignored `config/persona.yaml` got the line `ack: play_emotion:yes_understanding`
+(P39), so the nod is the 2.6 s move rather than the 4.3 s attentive one.
+
+**Whole-branch review.** Eight reviewers, one per Review Focus item, one for the Global
+Constraints, one for merge seams and one for the riskiest code, found 33 issues; each went to
+two skeptics told to refute it. 26 survived, many of them the same bug seen from different
+lenses, and all were fixed in four parallel branches, each checked by a fresh reviewer:
+
+- Gaze. The director treated a look as permanent, but the conversation app's idle breathing brings the head back to neutral a moment after a move_head. Looks are now transient: after a new tunable [gaze] look_hold_s (default 3.0 s), and once tracking lets go, the director takes the head to be at home. An idle look never picks where the head already faces, so from home it goes left or right, and front is chosen only to come back from a side the head is still on. A voice from the side of the last look gets a fresh glance once the hold has passed. An addressed line while tracking now restarts the max_lock_s lock instead of falling into the look-away, so a back-and-forth no longer gives every other reply facing the floor. Only a line not said to Rocky, inside the engage window, can start the look-away. app.py calls GazeDirector.on_reply_start() once, at the first spoken text token. It emits nothing (that turn's tool calls are already out) and restarts the lock and the engage window, so a line early in the reply does not break eye contact. A mutex guards the director's state because that call comes from the streaming reply's thread. With the shipped timings (6 s lock plus 2 s look-away equals the 8 s window), a look-away now usually ends the engagement rather than resuming tracking. An addressed line from a placed voice (known face first, else DoA) that differs from where the head points, with tracking off, now sends move_head toward that side before head_tracking(true), inside min_hold_s too, so the tracker acquires the speaker's face. A line with no bearing within speaker_glance_s of the last line that had one holds the head. The shortened idle wait after a glance is gone, since the app already brings the head home: after a glance the next idle look waits idle_shift_s, as the plan's Task 2 text says. So one speaker with an intermittent DoA reading no longer swings the head to the empty side at either 2.5 s or 7 s line gaps. A revision rewind now restores the director (snapshot and restore, its random state included), so the revision sends the look its dropped first version sent. On an unmute or a wake from Deep Night that leaves Rocky awake, state.tracking becomes None (unknown), and the next turn sends whichever toggle the director wants. This covers the native reachy_familiar client, which switches its tracker on by itself on wake. One narrow race remains: on the native path, a line arriving within the client's 0.8 s poll of the wake has the welcoming cue wake the creature after that turn's toggle. The director runs on time.monotonic. Replay of the full 2026-11-26 session: tracking_on_share 0.70% to 0.96%, longest_tracking_s 17.1 s to 31.0 s, gaze_moves 235 to 233 (about 82 an hour, all now real moves). The sample's longest run went from 10.5 s to 31.0 s: three addressed lines at +118.1, +122.1 and +138.6 s, then nothing until +149.1 s. Every part of that run is engagement with players talking to Rocky, so test_replay_gaze_targets now allows 32 s.
+- Faces. Four confirmed review findings on face enrolment and the silent look are fixed. First, an enrolment now takes its frame only from a look sent after Enrol face was pressed. face_state counts looks (look_seq) and records the count when an enrolment is armed (armed_seq). A frame from an earlier look is only matched. Call ids cannot be used for this, because speech-to-speech rewrites them and P21 can strip the call. FaceBook.enroll also refuses a face that already matches a different enrolled name. Second, a waiting enrolment ends with reason 'cancelled' whenever POST /api/camera or POST /api/behavior leaves the eyes closed, through a new on_camera_off callback on register_companion_routes. It also ends with reason 'timed out' after the new [gaze] face_enroll_timeout_s (default 180, the length of the UI watcher). Third, a silent-look result with no frame ends the enrolment with reason 'no frame', and the new [gaze] face_retry_s (default 10) spaces looks out even while an enrolment waits. A result that says image_attached but holds no image is speech-to-speech's tool follow-up prefetch: it is left waiting for the frame, so the enrolment survives and a stripped frame does not reach Gemma. Fourth, scripts/run_s2s.py patch_chat_pending_tools no longer treats a pending camera call with SILENT_LOOK_ARGS as blocking. In s2s 1.0.0 a line said while a call blocked was dropped, not delayed, so the Task 5 note's 'holds back an addressed reply' and its Task 14 check for a delayed reply were wrong. A late frame's response.create during a reply gets conversation_already_has_active_response and leaves the reply alone. This was checked against the real Chat in WSL, run as a script because the s2s venv has no pytest. last_enrolment now carries a reason only for the three new failure kinds. companion_plus.js still shows its fixed 'needs exactly one face' text for every failure, which is wrong for these reasons. It was left alone because it is outside this cluster's files. Still open: a frame delayed past face_retry_s would be credited to a newer enrol look. Also, since an addressed turn can now go ahead while a look is out, a frame whose call speech-to-speech strips afterwards reaches Gemma, as the stripped-call test already documents.
+- Speech. clean_spoken no longer treats every asterisk span as a stage direction. Asterisks around one to three words are emphasis, so the words stay ("Do *not* open that door" is spoken as "Do not open that door"). Before, deleting them could flip a sentence's meaning. Longer asterisk spans are still dropped. A run of asterisks with whitespace on both sides, as in "5 * 3" or a bullet, is literal. An asterisk still open when the reply ends is also kept, so the words after it are no longer lost. The limit of three words is the module constant MAX_EMPHASIS_WORDS, not a brain.toml setting, because it is a text rule like the lexicon's MIN_FUZZY_LEN and not a runtime tunable. Parentheses are now removed repeatedly, so nested ones go too. An unclosed parenthesis drops the rest of the reply only when a word follows it, as in a direction cut off at the end ("A twelve. (I settle back" is spoken as "A twelve."). A "(" after ":" or ";" (an emoticon) or before a space is literal and never pairs with a later ")", so "Hmm :( that hurts. Run!" is spoken whole (orchestrator fix after the cluster review, commit e0589f4; 30000-case streaming fuzz, 0 mismatches). The streaming filter holds text by the same rules and ignores asterisks inside parentheses, so what streams out always equals clean_spoken of the whole reply. Cost: a short action like "*nods*" is now spoken as "nods", and an unpaired opener such as "2*6" mid-reply holds the rest of the reply until the stream ends. The must_speak guarantee in upstream now counts only text that survives clean_spoken, so a reply that is only a stage direction gets the existing single ask-again with no tools, rather than silence. The reply guard in run_s2s.py changes in three ways. First, a finished line from another turn ends protection only when nothing is held or the line belongs to the held speech; a later held start keeps its barge-in, and any line other than the one being answered can barge in by naming Rocky. Second, the guard is also cleared when the LM output processor sees the session end, so a first TTSInput released after the VAD's session end cannot protect the next session's turns. Third, persona_names adds the lexicon's misheard spellings of the persona name and aliases ("Roggy"), so barge-in by name hears the same names the gate accepts. tests/test_run_s2s.py was later run under the WSL s2s interpreter with pytest from a temporary --target directory (see below). Addendum on asterisk pairing: the first fix for finding 23 counted a '*' as literal only when it had whitespace on both sides. A star inside a word or number, as in '2*6' or '2d6*2', still paired with the next asterisk in the reply, so 'Deal 2d6*2 damage. *Never* flee.' was spoken as 'Deal 2d62 damage. Never* flee.' and a dice result became a different number. Asterisk runs now follow flanking rules. A run opens a span only at the start of a word (no letter or digit before it, no space after it). It closes a span only at the end of a word (no space before it, no letter or digit after it). Every other run is literal. _unstar and _safe_end pair runs the same way, so the streamed text still equals clean_spoken, and a 200000-case fuzz found no mismatch. To keep '*whirs (softly)*' closing under these rules, closed parentheses are now blanked to a gap character instead of spaces, and that character turns back into spaces before the text is spoken. A star just before a parenthesis that is still open is held until the parenthesis closes. Behaviour on the 2026-11-26 run logs is unchanged. No new tunables.
+- Sound direction and latency report. Sound direction was read once per turn when the brain request arrived. By then the line's speaker had been quiet for about half a second or more, and speech_detected is the mic array's live flag, so the read usually gave None or picked up whoever was talking next. RobotLink now polls the daemon's read-only GET /api/state/doa on a daemon thread inside the brain, every [gaze] sound_direction_poll_s (default 0.2). It keeps the last angle seen with speech_detected true, with its time. bearing() answers at once from that cache while the reading is at most sound_direction_max_age_s old (default 3.0); otherwise it returns None. The request thread never waits on the robot, there is no new process, and nothing but this GET goes to the robot. The caps-file gate, FAMILIAR_NO_ROBOT and the 3-failure 60 s backoff are kept, the backoff now inside the poller. The poller starts only when [gaze] enabled, use_sound_direction and a robot host are all set, and the app's close() stops it. One app.py comment above the bearing read was reworded because it no longer described the code. latency_report placed every line without a turn id under the VAD turn named last, so a turn starting mid-reply could take the previous turn's request, first token and Response done. It now pairs them by order: a turn's request is the first pipeline POST after its last transcript and before the next one. Untagged POSTs come from outside the pipeline and are ignored. First-token lines belong to the latest request. A Response done belongs to the oldest request still open. A cancelled generation, a stale generation-done and table talk cancelling the reply close requests that will never get a done. Pure FIFO was rejected because on the 2026-11-26 log it drifts by one after a transcript that was flushed before its request. A real overlapping-turns fixture (19:43:47 to 19:44:03) was added. On that run, which predates P38, the corrected report is identical to the old one.
+
+Rejected by the skeptics (7): one-voice-from-one-side stopping the look-around, known_face
+being bookkeeping only (later fixed anyway under the gaze cluster), CI coverage of the muted
+guards, Forget faces needing Eyes Open (left as the plan says; worth TJ's call), and three
+"tests are skipped here" items that only held while the face models were absent.
+
+**The 2026-11-26 run logs were deleted.** `start_all.sh` keeps the newest 20 run directories
+under data/logs and removes the rest. The e2e tests in test_tier1_happy_paths.py,
+test_tier2_edge_errors.py, test_tier3_cross_feature.py and test_tier4_dnd_scenarios.py
+launched the real `scripts/start_all.sh` (it cds to its own parent,
+so the test's cwd did not matter): every full run of the suite made about 8 run directories in
+the real data/logs and relinked data/*.log. The suite ran three times in the main checkout on
+2026-12-09 and 2026-12-10, and the third run pruned the five recorded runs
+`20261126-170206`, `-170445`, `-171449`, `-180452` and `-185149` (s2s.log, brain.log,
+llama.log). No other copy was found on disk or in WSL. What survives: the session transcripts
+in data/sessions, the excerpts committed as tests/fixtures/s2s_turn53.log, brain_turn53.log and
+s2s_overlap_turn186.log, and every before number in this file. Windows File Recovery might
+still find them; it needs admin rights and a second drive, so it was left to TJ. Fixed: all ten e2e launches now run a copy of scripts/ and config/ in tmp_path
+(`_start_all_repo`), and a session fixture in tests/conftest.py
+(`_tests_leave_the_real_run_logs_alone`) fails the run if any test leaves a new run directory
+in the real data/logs. A full e2e run afterwards: 245 passed, data/logs unchanged. The stub run
+directories the tests had made were removed.
+
+**Verification.** Final full suite on Windows, `uv run pytest -q`: 1020 passed, 14 skipped, 3 deselected (baseline 843 passed, 12 skipped, 2 deselected); the skips are the WSL-only s2s tests and the existing environment skips; the s2s patch
+tests (tests/test_run_s2s.py, tests/test_start_all_vad_args.py) under the WSL s2s interpreter
+with the real speech_to_speech 1.0.0: 31 passed. Face models fetched into data/models with
+scripts/fetch_face_models.py (same hashes as lane A's copy), so the face tests run rather than
+skip.
+
+<!-- end of integration section -->
+
+## P44. Game-night polish: slot isolation, a guarded memory and the native app (2026-12-10)
+
+Done on the afternoon of the game, with the robot connected. Each fix was made on its own
+`game/*` branch and merged into rocky-gaze.
+
+**Rocky runs on reachy_familiar, never Pollen's app.** The first robot check used
+`launch.ps1`, and robot_connect.py started Pollen's `reachy_mini_conversation_app` on the
+robot instead of our own app. That was wrong, and it was stopped at once. The game path is: start
+`reachy_familiar` on the robot (`POST http://10.0.0.100:8000/api/apps/start-app/reachy_familiar`
+or the robot dashboard). The app finds the laptop over UDP 8092 and POSTs /wake to the wake
+daemon (port 8091). The daemon runs `start_all.sh --native-robot --auto-session`. `launch.ps1`,
+`launch_rocky.bat` and robot_connect.py are not for robot runs.
+
+**The campaign memory was corrupted by two requests on one llama slot.** The memory read
+`## Story so roll{expression:<|"|>1d20<|"|>}<tool_call|>`, and a one-line session had a
+summary about a ruin, a hermit and a silver locket. To reproduce it, a streamed tool request
+and a non-streamed summary ran at the same time on the live llama-server's slot 0. Summaries
+came back as "## Story so far out! Let's see what the dice say for you!" and "##". There were
+three ways in, and each is now closed:
+- The summariser has its own slot: `[upstream] summary_slot = 2`, and llama runs `-np 3 -c 36864`
+  (12288 tokens a slot, as before). VRAM with the whole stack up: 8.1 of 12.3 GB.
+- speech-to-speech's `compact_history` (on by default) made a background non-streamed call
+  through the brain on slot 0. start_all.sh now passes `--compact_history False`.
+- Upstream holds a slot-0 lock around every streamed round and `complete()`, with a bounded
+  wait (`[upstream] slot_wait_s = 3.0`, clamped at 0). If the wait runs out, it goes ahead and
+  logs a warning rather than leaving a player waiting. This covers the camera follow-up
+  prefetch and Companion /api/chat.
+
+**The memory refuses markup.** `summariser.ask` rejects answers that hold chat-template or
+tool-call markup. `campaign._fold` refuses a merge whose "## Story so far" section is missing
+or empty, and keeps the old memory.
+
+**Startup waits for llama.** The brain used to warm up and learn at once, and got a 503 while
+llama was loading. `familiar_brain/readiness.py` now polls llama's /health, and an `llm-ready`
+thread then warms up (unless a real turn got there first) and runs the learner's catch-up
+(`[upstream] ready_timeout_s = 300`, `ready_poll_s = 2`).
+
+**Small fixes.** The Companion face-enrol dialog says why enrolment failed (cancelled, timed
+out, no frame, or not exactly one face). The persona's acknowledgement nod
+(`play_emotion:yes_understanding`) was not a move the native app knew. It now maps to
+`yes1`/`understanding1` in `EMOTION_LIBRARY`, and a test checks that every persona gesture
+has a native move. The app was redeployed to the robot, which also brought over the
+mic-stall fixes 61e3e60 and ae0ad14 that the robot did not yet have.
+
+**Data repairs (data/ is gitignored).** Backups were made first, in
+data/backups/sessions-20261210-pre-game/ (all sessions and familiar.db). The repairs:
+- The corrupted campaign-memory.md and .prev.md were deleted.
+- The made-up summary of 20261125-094027 was replaced with the empty summary, and its chunks
+  were removed from the store.
+- A learning run with no robot and no session (`--skip-robot`) summarised the two 2026-11-26
+  sessions and rebuilt the memory. Thirty agents checked every claim in the 2.85-hour game
+  summary against its transcript. They found real-life table talk (a coworker, food, the robot
+  itself), player characters listed as NPCs, and "a casino" for the yacht. 20261126-191123's
+  summary was rewritten from the verified facts only, with no player names. The 30-minute
+  warm-up session 20261126-185453 was set to the empty summary, because it held only chatter
+  before the game.
+- Both summaries were re-indexed, and the brain rebuilt the campaign memory from them.
+  Asked "who threw the party on the yacht?", Rocky answered "Lydia Trenavane".
+
+**Rehearsal on the native path.** Starting reachy_familiar on the robot woke the stack through
+the wake daemon. The stack reported "Skipping robot connection (--native-robot: reachy_familiar
+manages link)" and auto-started a session. The robot showed connected via reachy_familiar with
+a live mic level. Text turns took 0.85 to 1.76 s to first text. Afterwards the rehearsal session
+was ended and purged (no files or chunks left), the app was stopped, and the stack went back to
+sleep (0 MiB).
+
+**Known gaps for tonight.** The prompt still evaluates about 1,800 tokens a turn (Task 6's
+800 was not reached). Summaries of sessions that are mostly table chatter are thin and need a
+read before they are trusted. The native app has a 3.5 s emotion cooldown. The phone Companion
+UI needs the Hyper-V firewall rule for port 8090 (an admin step, left to TJ).
+
+**Verification.** Full suite on Windows at the merged head: 1060 passed, 15 skipped, 3
+deselected (P43: 1020 passed, 14 skipped). data/logs was unchanged by the run.

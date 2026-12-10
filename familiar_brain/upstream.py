@@ -5,12 +5,13 @@ import json
 import logging
 import threading
 import uuid
+from contextlib import contextmanager
 from typing import Iterator
 
 import requests
 
 from familiar_brain import tools
-from familiar_brain.responses_api import CAMERA_TOOL, sse
+from familiar_brain.responses_api import CAMERA_TOOL, clean_spoken, sse
 
 MAX_TOOL_ROUNDS = 3
 
@@ -20,15 +21,23 @@ log = logging.getLogger("familiar.upstream")
 class Upstream:
     def __init__(self, *, base_url: str, generate_slot: int, brain_tool_names: set[str],
                  timeout_s: tuple[float, float] = (5, 15),
-                 reasoning_effort: str | None = "none"):
+                 reasoning_effort: str | None = "none", slot_wait_s: float = 3.0):
         self.base_url = base_url.rstrip("/")
         self.generate_slot = generate_slot
         self.brain_tool_names = brain_tool_names
         self.timeout_s = timeout_s
         self.reasoning_effort = reasoning_effort
+        # Two requests on one llama slot corrupt each other's output, so every post to
+        # generate_slot holds this until its response is consumed or closed. A plain Lock,
+        # not an RLock: an abandoned stream's generator may be closed on another thread.
+        self.slot_wait_s = max(0.0, float(slot_wait_s))  # -1 would mean wait forever
+        self._slot_lock = threading.Lock()
         self._local = threading.local()
         self._sessions_lock = threading.Lock()
         self._sessions: list[requests.Session] = []
+        # Requests sent to the generate slot so far, live or warmup. The startup warmup
+        # that waits for llama (app.main) skips itself once a live turn has gone out.
+        self.started = 0
 
     def _session(self) -> requests.Session:
         sess = getattr(self._local, "session", None)
@@ -49,18 +58,36 @@ class Upstream:
             except Exception:
                 pass
 
+    @contextmanager
+    def _slot(self, what: str) -> Iterator[None]:
+        """Hold the live slot for one request. Waits at most slot_wait_s, then goes ahead
+        without it: a collision costs one garbled reply, a wait without end costs the turn."""
+        held = self._slot_lock.acquire(timeout=self.slot_wait_s)
+        if not held:
+            log.warning("llama slot %d still busy after %.1f s; sending the %s request anyway",
+                        self.generate_slot, self.slot_wait_s, what)
+        try:
+            yield
+        finally:
+            if held:
+                self._slot_lock.release()
+
     def _with_defaults(self, body: dict, *, stream: bool) -> dict:
         """Gemma 4 is a reasoning model. Left alone it spends the output budget on a
         reasoning item and then answers in prose rather than emitting the function_call,
         so the dice never actually roll and the turn misses the latency ceiling. A
         caller that sets reasoning itself, via --responses_api_reasoning_effort, wins.
+
+        cache_prompt keeps the slot's evaluated prompt for the next request, so the stable
+        head of the system prompt (persona.render_system_prompt) is not re-read each turn.
         """
-        out = {**body, "stream": stream, "id_slot": self.generate_slot}
+        out = {**body, "stream": stream, "id_slot": self.generate_slot, "cache_prompt": True}
         if self.reasoning_effort is not None:
             out.setdefault("reasoning", {"effort": self.reasoning_effort})
         return out
 
     def _post(self, body: dict) -> requests.Response:
+        self.started += 1
         r = self._session().post(f"{self.base_url}/responses", json=self._with_defaults(body, stream=True),
                                  stream=True, timeout=self.timeout_s)
         r.raise_for_status()
@@ -76,7 +103,9 @@ class Upstream:
         tools, so no brain-side tool round trip is attempted on this path.
         """
         body = self._with_defaults(copy.deepcopy(req), stream=False)
-        r = self._session().post(f"{self.base_url}/responses", json=body, timeout=(self.timeout_s[0], 60))
+        self.started += 1
+        with self._slot("non-streamed"):
+            r = self._session().post(f"{self.base_url}/responses", json=body, timeout=(self.timeout_s[0], 60))
         r.raise_for_status()
         return r.json()
 
@@ -99,8 +128,9 @@ class Upstream:
         """Yield SSE frames for the client. Brain tools are executed here and hidden from the client.
 
         must_speak: the turn was addressed to the familiar, so it must not end without
-        words. When the model's turn completes with no text and no camera call (whose
-        words come on the sight continuation), its response.completed is held back and
+        words. When the model's turn completes with no text that survives clean_spoken
+        (a reply that is only a stage direction is spoken as nothing) and no camera call
+        (whose words come on the sight continuation), its response.completed is held back and
         the model is asked once more with no tools offered, keeping any brain tool
         results already in the body. Measured on the live model on 2026-09-16: with no
         tools, 8 of 8 addressed lines got words, and 3 of 3 reported a roll result that
@@ -109,6 +139,7 @@ class Upstream:
         """
         body = copy.deepcopy(req)
         last_response_id: str | None = None
+        said = ""  # every text delta of the turn, to see what clean_spoken leaves of it
         answered = asked_again = False
         rounds = 0
         while rounds <= MAX_TOOL_ROUNDS:
@@ -118,7 +149,8 @@ class Upstream:
             # no nested item, so the item-shaped check below cannot see them. Collect the
             # ids as the items are announced and suppress anything pointing at them.
             hidden_item_ids: set[str] = set()
-            with self._post(body) as resp:
+            # The slot is held for this round only; a brain tool below runs without it.
+            with self._slot("streamed"), self._post(body) as resp:
                 for ev in self._iter_events(resp):
                     etype = ev["type"]
                     item = ev.get("item") or {}
@@ -136,13 +168,13 @@ class Upstream:
                     if etype == "response.completed":
                         if pending:
                             break  # do not forward completion yet; we have a round trip to do
-                        if must_speak and not answered and not asked_again:
+                        if must_speak and not answered and not asked_again and not clean_spoken(said):
                             ask_again = True
                             break  # hold the completion back; the client ends the turn on it
                         yield sse(ev)
                         return
-                    if etype == "response.output_text.delta" and str(ev.get("delta") or "").strip():
-                        answered = True
+                    if etype == "response.output_text.delta":
+                        said += str(ev.get("delta") or "")
                     elif (etype == "response.output_item.done" and item.get("type") == "function_call"
                           and item.get("name") == CAMERA_TOOL):
                         answered = True

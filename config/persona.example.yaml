@@ -10,6 +10,10 @@ manner: |
 # into curated moves from pollen-robotics/reachy-mini-emotions-library.
 gestures:
   attentive: play_emotion:attentive
+  # The nod an addressed line gets the moment it lands, before the reply. The app plays
+  # yes_understanding as understanding2, a 2.62 s nod (attentive is attentive1, 4.28 s).
+  # Without this line Rocky nods with attentive.
+  ack: play_emotion:yes_understanding
   amused: play_emotion:happy
   joyful: play_emotion:success
   angry: play_emotion:surprised

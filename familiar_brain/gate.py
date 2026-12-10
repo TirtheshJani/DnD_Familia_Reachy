@@ -137,6 +137,22 @@ def _reads_as_mention(text: str, match: re.Match[str]) -> bool:
     return possessive is not None and (possessive.group(1) or "").lower() not in _POSSESSIVE_INVITES
 
 
+# Introducing the familiar to the table is an invitation to speak: "This is Rocky.",
+# "meet Rocky", "say hi, Rocky", "Rocky, say hi". On 2026-11-26 "This is Rocky." read as
+# the adjective after a copula and was ignored four times. "This is" counts only when
+# the name ends its clause, so "this is rocky terrain" stays the adjective.
+_INTRO_BEFORE = re.compile(
+    r"\b(?:this\s+is|meet|say\s+(?:hi|hello)(?:\s+to)?)" + _FILLERS + r"[,!]?\s+$", re.IGNORECASE)
+_INTRO_AFTER = re.compile(r"[,!]?\s+say\s+(?:hi|hello)\b", re.IGNORECASE)
+
+
+def _introduces(text: str, match: re.Match[str]) -> bool:
+    after = text[match.end():]
+    if _INTRO_AFTER.match(after):
+        return True
+    return _INTRO_BEFORE.search(text[:match.start()]) is not None and _ENDS_CLAUSE.match(after) is not None
+
+
 # A follow-up inside the window is a line to Rocky only if it is a line. Real follow-ups
 # live have run to about ten words ("Anything else?", "and then?"); over 60 words is
 # twenty seconds and more of unbroken speech, which is the transcriber gluing table
@@ -168,6 +184,9 @@ class Gate:
         for match in self._pattern.finditer(text):
             if run_on and len(text[match.end():].split()) > _MAX_WORDS_AFTER_NAMING:
                 log.info("%r is too far from the end of the segment to be a naming", match.group(0))
+            elif _introduces(text, match):
+                log.info("%r is introduced to the table here", match.group(0))
+                return True
             elif _reads_as_adjective(text, match):
                 log.info("%r reads as an ordinary word here, not a naming", match.group(0))
             elif _reads_as_mention(text, match):

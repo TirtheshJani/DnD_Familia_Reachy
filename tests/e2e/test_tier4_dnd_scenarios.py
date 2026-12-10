@@ -23,6 +23,7 @@ from tests.e2e.test_tier1_happy_paths import (
     _run_sdk_probe,
     _setup_start_all_stubs,
     _start_all_cmd,
+    _start_all_repo,
 )
 
 pytestmark = [pytest.mark.e2e, pytest.mark.t4]
@@ -41,7 +42,7 @@ def test_t4_01_one_click_preflight_startup_probe_and_fake_robot_connect(e2e_stac
         env, trace_file = _setup_start_all_stubs(tmp_path, s2s_lifetime_s=0.8)
         subprocess.run(
             _start_all_cmd("--skip-robot", "--auto-session"),
-            cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=15,
+            cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=15,
         )
         assert "/api/session/start" in trace_file.read_text(encoding="utf-8")
     probe = _run_sdk_probe(f"{e2e_stack.brain_url}/v1", tmp_path)
@@ -78,7 +79,7 @@ def test_t4_02_full_session_lifecycle_play_break_checkpoint_end_and_purge(e2e_st
     e2e_stack.client.note("Met the lantern-maker in Old Town.")
 
     e2e_stack.llm.queue_chat("## Scenes\n- Brokk Trenevain scouted Old Town.\n## NPCs met\n- Lantern-maker.\n## Decisions\n- none\n## Loot\n- none\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- Scouted Old Town.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Scouted Old Town.\n")
     cp = e2e_stack.client.checkpoint(force=True)
     assert cp.status_code == 200 and e2e_stack.client.get_state()["session"] == sid
 
@@ -86,7 +87,7 @@ def test_t4_02_full_session_lifecycle_play_break_checkpoint_end_and_purge(e2e_st
     assert e2e_stack.client.post_turn("Rocky, we found the jade sigil after the break.").text
 
     e2e_stack.llm.queue_chat("## Scenes\n- Scouted Old Town and found the jade sigil.\n## NPCs met\n- Lantern-maker.\n## Decisions\n- none\n## Loot\n- Jade sigil.\n## Open threads\n- none\n## Memorable lines\n- none\n")
-    e2e_stack.llm.queue_chat("# Memory\n- Found jade sigil in Old Town.\n")
+    e2e_stack.llm.queue_chat("# Memory\n## Story so far\n- Found jade sigil in Old Town.\n")
     assert e2e_stack.client.end_session().status_code == 200
 
     summary = e2e_stack.sessions_dir / f"{sid}.summary.md"
