@@ -256,8 +256,8 @@ def test_silent_look_stripped_by_s2s_is_still_silent(make_env):
 
 
 def test_known_face_bearing_wins_when_addressed():
-    """Voice ID named the speaker and the camera placed their face: an addressed turn faces
-    them, not the direction the mic array heard."""
+    """Voice ID named the speaker and the camera placed their face: an addressed turn turns
+    the head toward them, not the direction the mic array heard, before tracking starts."""
     d = GazeDirector(GazeConfig(), lambda: 100.0, random.Random(0))
-    assert d.on_line(addressed=True, awake=True, bearing="left", known_face="right") == [("track", True)]
-    assert d._gaze == "right"
+    assert d.on_line(addressed=True, awake=True, bearing="left", known_face="right") == [
+        ("look", "right"), ("track", True)]

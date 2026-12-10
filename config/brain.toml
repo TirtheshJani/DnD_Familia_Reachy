@@ -65,7 +65,12 @@ camera_enabled = false
 [gaze]
 # The GazeDirector (familiar_brain/gaze.py): eye contact only while Rocky is engaged, a
 # look-away after max_lock_s, and a look around the table the rest of the time. false
-# keeps the old policy, face tracking always on while awake.
+# keeps the old policy, face tracking always on while awake. An addressed line keeps eye
+# contact and restarts the lock, as does Rocky starting a reply; only a line not said to
+# Rocky can start the look-away. A line with no bearing within speaker_glance_s of one
+# that placed a voice holds the head. look_hold_s: the conversation app's idle breathing
+# brings the head back to neutral a moment after a look, so after this long (and once
+# tracking lets go) the director takes the head to be at home again.
 enabled = true
 engage_s = 8.0
 max_lock_s = 6.0
@@ -74,6 +79,7 @@ speaker_glance_s = 4.0
 min_hold_s = 3.0
 idle_shift_s = 20.0
 home = "front"
+look_hold_s = 3.0
 # Glance toward the voice: one read-only GET per turn to the daemon's /api/state/doa on
 # ROBOT_HOST (familiar_brain/robot_link.py). A turn waits at most
 # sound_direction_timeout_s for it; off when data/robot_caps.json says has_doa = false.

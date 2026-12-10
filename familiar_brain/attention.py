@@ -18,7 +18,8 @@ Toggles go out only on a change: the app's MovementManager keeps its own flag an
 repeated head_tracking(true) would reset its speaking handoff. state.tracking is what
 the robot was last told; a greeting (a new app session) and a revision rewind set it
 behind the director's back, so after each turn it is brought back to what the director
-wants.
+wants. None means unknown (after a wake, when the native robot client switches its tracker
+on by itself): the next turn sends whichever toggle is wanted.
 """
 from __future__ import annotations
 
