@@ -30,6 +30,9 @@ class Upstream:
     # and the learner's catch-up give up, and how often to ask its /health meanwhile.
     ready_timeout_s: float = 300.0
     ready_poll_s: float = 2.0
+    # How long a request waits for the live slot (generate_slot) while another holds it,
+    # before going ahead anyway (familiar_brain/upstream.py Upstream._slot).
+    slot_wait_s: float = 3.0
 
 
 @dataclass(frozen=True)

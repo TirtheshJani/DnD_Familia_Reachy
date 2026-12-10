@@ -17,6 +17,10 @@ classify_cooldown_s = 30
 # the learner up on any unsummarised sessions.
 ready_timeout_s = 300
 ready_poll_s = 2
+# One brain request at a time on generate_slot: two at once corrupt each other's output
+# (a compaction or the companion chat beside a live turn). A request waits at most this
+# long for the one ahead of it to finish, then goes ahead anyway with a warning.
+slot_wait_s = 3.0
 
 [gate]
 follow_up_window_s = 8
