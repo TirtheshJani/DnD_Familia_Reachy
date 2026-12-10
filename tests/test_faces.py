@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import random
+import time as _time
 from pathlib import Path
 
 import cv2
@@ -141,6 +142,17 @@ def test_enroll_refuses_a_frame_with_two_faces(tmp_path):
 
 
 @needs_models
+def test_enroll_refuses_a_face_that_matches_another_name(tmp_path):
+    """A face already enrolled under one name is not added under another: a frame of Neil
+    taken by mistake must not make Neil answer to Sally too."""
+    book = _book(tmp_path)
+    assert book.enroll("Neil", _jpeg("armstrong_a"))
+    assert book.enroll("Sally", _jpeg("armstrong_b")) is False
+    assert book.names() == ["Neil"]
+    assert book.enroll("Neil", _jpeg("armstrong_b")) is True   # more of the same person is fine
+
+
+@needs_models
 def test_forget_all_removes_every_face(tmp_path):
     book = _book(tmp_path)
     assert book.enroll("Neil", _jpeg("armstrong_a"))
@@ -161,6 +173,7 @@ GAZE_ON = f"""
 enabled = true
 use_sound_direction = false
 face_check_s = 0
+face_retry_s = 0
 face_models_dir = "{MODELS.as_posix()}"
 """
 
@@ -230,6 +243,137 @@ def test_failed_enrolment_is_reported_and_not_retried(make_env):
     client.post("/v1/responses", json=pollen_camera_follow_up([line], call, _jpeg("ride_a"))).get_data()
     faces = client.get("/api/faces").get_json()
     assert faces["names"] == ["Sally"] and faces["last_enrolment"] == {"name": "Sally", "ok": True}
+
+
+class _Clock:
+    """app.py's time module with a hand-set time.time(), for the waits in face_state."""
+
+    def __init__(self, t: float = 1_000_000.0):
+        self.t = t
+
+    def time(self) -> float:
+        return self.t
+
+    def __getattr__(self, name):
+        return getattr(_time, name)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    import familiar_brain.app as app_module
+
+    c = _Clock()
+    monkeypatch.setattr(app_module, "time", c)
+    return c
+
+
+def _enrolled(client, line, name: str, jpeg: bytes) -> None:
+    assert client.post("/api/faces/enroll", json={"name": name}).status_code == 202
+    call = _silent_call(_say(client, "pass the dice"))
+    assert call is not None
+    client.post("/v1/responses", json=pollen_camera_follow_up([line], call, jpeg)).get_data()
+    assert client.get("/api/faces").get_json()["last_enrolment"] == {"name": name, "ok": True}
+
+
+@needs_models
+def test_frame_from_a_look_sent_before_enrol_is_not_enrolled(make_env):
+    """An identify look is out when Enrol face is pressed: its frame (Neil, alone) is
+    matched, not enrolled as Sally. Only a look sent after the press enrols."""
+    client, _, tmp, app = make_env(GAZE_ON)
+    client.post("/api/session/start")
+    line = {"role": "user", "content": "pass the dice"}
+    _enrolled(client, line, "Neil", _jpeg("armstrong_a"))
+    early = _silent_call(_say(client, "pass the dice"))          # an identify look goes out
+    assert early is not None
+    assert client.post("/api/faces/enroll", json={"name": "Sally"}).status_code == 202
+    client.post("/v1/responses", json=pollen_camera_follow_up([line], early, _jpeg("armstrong_b"))).get_data()
+    faces = client.get("/api/faces").get_json()
+    assert faces["names"] == ["Neil"] and faces["pending"] == "Sally"
+    assert app.extensions["brain_state"].seen_faces == {"Neil": "front"}
+    call = _silent_call(_say(client, "pass the dice"))           # the look sent after the press
+    client.post("/v1/responses", json=pollen_camera_follow_up([line], call, _jpeg("ride_a"))).get_data()
+    faces = client.get("/api/faces").get_json()
+    assert faces["names"] == ["Neil", "Sally"] and faces["pending"] is None
+
+
+@needs_models
+@pytest.mark.parametrize("close", [
+    lambda c: c.post("/api/camera", json={"enabled": False}),
+    lambda c: c.post("/api/camera", json={}),                     # the toggle
+    lambda c: c.post("/api/behavior", json={"camera_enabled": False}),
+])
+def test_eyes_closed_cancels_a_waiting_enrolment(make_env, close):
+    client, _, tmp, _ = make_env(GAZE_ON)
+    client.post("/api/session/start")
+    assert client.post("/api/faces/enroll", json={"name": "Brokk"}).status_code == 202
+    assert close(client).status_code == 200
+    faces = client.get("/api/faces").get_json()
+    assert faces["camera_enabled"] is False and faces["pending"] is None
+    assert faces["last_enrolment"] == {"name": "Brokk", "ok": False, "reason": "cancelled"}
+    client.post("/api/camera", json={"enabled": True})
+    assert _silent_call(_say(client, "pass the dice")) is None   # nobody enrolled, nothing waiting
+    assert not (tmp / "faces.json").exists()
+
+
+@needs_models
+def test_waiting_enrolment_expires(make_env, clock):
+    client, _, tmp, app = make_env(GAZE_ON)
+    client.post("/api/session/start")
+    assert client.post("/api/faces/enroll", json={"name": "Brokk"}).status_code == 202
+    clock.t += 181   # [gaze] face_enroll_timeout_s defaults to 180
+    assert _silent_call(_say(client, "pass the dice")) is None
+    faces = client.get("/api/faces").get_json()
+    assert faces["pending"] is None
+    assert faces["last_enrolment"] == {"name": "Brokk", "ok": False, "reason": "timed out"}
+
+
+@needs_models
+def test_camera_error_on_the_enrol_look_ends_the_enrolment(make_env):
+    """No frame came back (the app's camera off, or none to give): the enrolment is over
+    and says so, and the next quiet lines carry no more looks."""
+    client, _, tmp, _ = make_env(GAZE_ON)
+    client.post("/api/session/start")
+    line = {"role": "user", "content": "pass the dice"}
+    assert client.post("/api/faces/enroll", json={"name": "Neil"}).status_code == 202
+    call = _silent_call(_say(client, "pass the dice"))
+    client.post("/v1/responses", json=pollen_camera_follow_up([line], call, None)).get_data()
+    faces = client.get("/api/faces").get_json()
+    assert faces["pending"] is None
+    assert faces["last_enrolment"] == {"name": "Neil", "ok": False, "reason": "no frame"}
+    assert [_silent_call(_say(client, "pass the dice")) for _ in range(3)] == [None, None, None]
+
+
+@needs_models
+def test_prefetch_between_result_and_frame_keeps_the_enrolment(make_env):
+    """speech-to-speech may ask again after the camera result and before the frame message
+    (tool follow-up prefetch). That request says a frame is attached but holds none: the
+    enrolment waits for the frame."""
+    client, fake, tmp, _ = make_env(GAZE_ON)
+    client.post("/api/session/start")
+    line = {"role": "user", "content": "pass the dice"}
+    assert client.post("/api/faces/enroll", json={"name": "Neil"}).status_code == 202
+    call = _silent_call(_say(client, "pass the dice"))
+    full = pollen_camera_follow_up([line], call, _jpeg("armstrong_a"))
+    before = len(fake.requests)
+    prefetch = {**full, "input": full["input"][:-1]}
+    assert _types(client.post("/v1/responses", json=prefetch)) == ["response.created", "response.completed"]
+    assert client.get("/api/faces").get_json()["pending"] == "Neil"
+    stripped = {**full, "input": [i for i in full["input"] if i.get("type") != "function_call"]}
+    client.post("/v1/responses", json=stripped).get_data()       # its call stripped (P21), still the look's
+    assert len(fake.requests) == before
+    assert client.get("/api/faces").get_json()["names"] == ["Neil"]
+
+
+@needs_models
+def test_looks_keep_a_minimum_interval_while_an_enrolment_waits(make_env, clock):
+    client, _, tmp, _ = make_env(GAZE_ON.replace("face_retry_s = 0", "face_retry_s = 10"))
+    client.post("/api/session/start")
+    assert client.post("/api/faces/enroll", json={"name": "Neil"}).status_code == 202
+    assert _silent_call(_say(client, "pass the dice")) is not None   # its frame never comes
+    clock.t += 1
+    assert _silent_call(_say(client, "pass the dice")) is None
+    clock.t += 10
+    assert _silent_call(_say(client, "pass the dice")) is not None
 
 
 @needs_models

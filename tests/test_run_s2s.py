@@ -273,6 +273,16 @@ def test_unanswered_gesture_call_does_not_block_next_turn() -> None:
     blocked.add_ordered_function_call(call("camera", "call_cam"))
     assert blocked.has_pending_tool_calls() is True
 
+    # The brain's own silent look (familiar_brain/app.py) does not hold a real turn.
+    look = Chat(size=10)
+    look.add_item(user("pass the dice"))
+    look.add_ordered_function_call(RealtimeConversationItemFunctionCall(
+        type="function_call", name="camera", call_id="call_look",
+        arguments='{"question":"silent look: who is at the table"}'))
+    look.add_item(user("Rocky, what do I roll?"))
+    assert look.has_pending_tool_calls() is False
+    assert look.copy(deep=True).has_pending_tool_calls() is False
+
     # The app's late result for the gesture is still accepted.
     chat.add_item(
         RealtimeConversationItemFunctionCallOutput(
@@ -281,6 +291,36 @@ def test_unanswered_gesture_call_does_not_block_next_turn() -> None:
     )
     assert chat.has_pending_tool_calls() is False
 
+
+def test_silent_look_camera_call_does_not_block_but_a_real_camera_call_does() -> None:
+    """The brain's own camera call (SILENT_LOOK_ARGS) is answered with nothing, so a line
+    said while its frame is out must still be generated; s2s would drop it, not delay it.
+    A camera call Gemma made still blocks: the reply needs its frame."""
+    import json
+    import threading
+
+    from familiar_brain.responses_api import SILENT_LOOK_ARGS
+
+    class FakeChat:
+        def __init__(self, *calls: tuple[str, str]) -> None:
+            self._lock = threading.RLock()
+            self._pending_tool_calls = {
+                f"call_{i}": SimpleNamespace(name=name, arguments=args) for i, (name, args) in enumerate(calls)
+            }
+
+        def has_pending_tool_calls(self) -> bool:
+            with self._lock:
+                return bool(self._pending_tool_calls)
+
+    run_s2s.patch_chat_pending_tools(FakeChat)
+    look = json.dumps(SILENT_LOOK_ARGS)
+    assert FakeChat(("camera", look)).has_pending_tool_calls() is False
+    assert FakeChat(("camera", json.dumps(SILENT_LOOK_ARGS, separators=(",", ":"))),
+                    ("idle_do_nothing", "{}")).has_pending_tool_calls() is False
+    assert FakeChat(("camera", '{"question":"what is on the table"}')).has_pending_tool_calls() is True
+    assert FakeChat(("camera", "not json")).has_pending_tool_calls() is True
+    assert FakeChat(("camera", look), ("camera", "{}")).has_pending_tool_calls() is True
+    assert FakeChat(("lookup_rule", look)).has_pending_tool_calls() is True
 
 @pytest.mark.skipif(
     importlib.util.find_spec("speech_to_speech") is None,

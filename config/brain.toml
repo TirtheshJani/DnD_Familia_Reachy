@@ -93,6 +93,11 @@ sound_direction_timeout_s = 0.15
 face_check_s = 45.0
 face_threshold = 0.36
 face_models_dir = "data/models"
+# Enrol face: the next quiet line looks, but never sooner than face_retry_s after the last
+# look; an enrolment that has had no frame after face_enroll_timeout_s is dropped, as is a
+# waiting one when the eyes close.
+face_retry_s = 10.0
+face_enroll_timeout_s = 180.0
 
 [barge_in]
 # Read by scripts/run_s2s.py. Once Rocky has started a spoken reply, table talk cuts it off
