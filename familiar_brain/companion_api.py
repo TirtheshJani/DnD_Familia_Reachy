@@ -134,11 +134,18 @@ def register_companion_routes(
     on_chat_log: Callable[[str, str], None] | None = None,
     campaigns: Any | None = None,
     on_campaign_switched: Callable[[Any], None] | None = None,
+    on_camera_off: Callable[[], None] | None = None,
 ) -> None:
-    """Register all Phase 2 table-control, TARS dial, memory, voice, chat, campaign, and SSE routes."""
+    """Register all Phase 2 table-control, TARS dial, memory, voice, chat, campaign, and SSE routes.
+
+    on_camera_off runs after a route leaves the camera off (Eyes Closed)."""
 
     def _active_sessions_dir() -> Path:
         return sessions_dir() if callable(sessions_dir) else Path(sessions_dir)
+
+    def _camera_checked(snap: Any) -> None:
+        if not snap.camera_enabled and on_camera_off is not None:
+            on_camera_off()
 
     def _emit_state() -> None:
         try:
@@ -189,6 +196,7 @@ def register_companion_routes(
             snap = behavior.update(**body)
         except ValueError as exc:
             return jsonify(error=str(exc)), 400
+        _camera_checked(snap)
         _emit_state()
         return jsonify(ok=True, **snap.to_dict())
 
@@ -206,6 +214,7 @@ def register_companion_routes(
         else:
             enabled = not behavior.snapshot().camera_enabled
         snap = behavior.update(camera_enabled=enabled)
+        _camera_checked(snap)
         _emit_state()
         return jsonify(ok=True, camera_enabled=snap.camera_enabled)
 

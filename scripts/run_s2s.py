@@ -401,9 +401,23 @@ def patch_chat_pending_tools(chat_cls: type[Any]) -> bool:
     Chat.has_pending_tool_calls is the gate every LLM request and response.create checks.
     A gesture needs no reply and the app may never send its result, so it must not hold
     the conversation. Its late output is still accepted by append_tool_output.
+    The brain's own silent look (a camera call with SILENT_LOOK_ARGS) does not block
+    either: the brain answers its frame with nothing, and s2s refuses (drops, not delays)
+    a line said while a call blocks. A late frame's response.create during a reply gets
+    conversation_already_has_active_response and leaves the reply alone.
     """
     if getattr(chat_cls.has_pending_tool_calls, "_familiar_pending_patched", False):
         return False
+
+    from familiar_brain.responses_api import CAMERA_TOOL, SILENT_LOOK_ARGS
+
+    def is_silent_look(fc: Any) -> bool:
+        if getattr(fc, "name", None) != CAMERA_TOOL:
+            return False
+        try:
+            return json.loads(getattr(fc, "arguments", None) or "{}") == SILENT_LOOK_ARGS
+        except (TypeError, ValueError):
+            return False
 
     orig_has_pending = chat_cls.has_pending_tool_calls
 
@@ -411,7 +425,7 @@ def patch_chat_pending_tools(chat_cls: type[Any]) -> bool:
     def has_blocking_pending_tool_calls(self: Any) -> bool:
         with self._lock:
             return any(
-                getattr(fc, "name", None) not in ROBOT_GESTURE_TOOLS
+                getattr(fc, "name", None) not in ROBOT_GESTURE_TOOLS and not is_silent_look(fc)
                 for fc in self._pending_tool_calls.values()
             )
 

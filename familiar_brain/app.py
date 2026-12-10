@@ -64,6 +64,7 @@ from familiar_brain.responses_api import (
     clean_spoken_frames,
     continuation_kind,
     empty_response_events,
+    function_call_outputs,
     idle_items,
     idle_response_events,
     idle_response_json,
@@ -334,11 +335,13 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                             timeout_s=cfg.gaze.sound_direction_timeout_s)
                   if cfg.gaze.enabled and cfg.gaze.use_sound_direction else None)
     # Who is at the table, behind the Eyes Open consent toggle (faces.py). pending is the
-    # name an enrolment is waiting to give the next frame; last_look when the brain last
-    # asked for one.
+    # name an enrolment is waiting to give a frame, armed_at when it was asked for and
+    # armed_seq the count of looks sent by then; last_look when the brain last asked for a
+    # frame, look_seq how many looks it has sent. Only a look sent after the request enrols.
     face_book = FaceBook(data_dir / "faces.json", threshold=cfg.gaze.face_threshold,
                          models_dir=Path(cfg.gaze.face_models_dir))
-    face_state: dict[str, Any] = {"pending": None, "last_look": float("-inf"),
+    face_state: dict[str, Any] = {"pending": None, "armed_at": 0.0, "armed_seq": 0,
+                                  "last_look": float("-inf"), "look_seq": 0,
                                   "awaiting_frame": False, "last_enrolment": None}
     checkpoint_lock = threading.Lock()
     speaker_embedder = make_speaker_embedder(
@@ -663,29 +666,63 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             app.logger.error("preface failed after %d item(s): %s", len(items), e)
         return items
 
+    def _end_enrolment(reason: str) -> None:
+        """Drop the waiting enrolment, if any, and say why in last_enrolment."""
+        name = face_state["pending"]
+        if name is not None:
+            face_state["pending"] = None
+            face_state["last_enrolment"] = {"name": name, "ok": False, "reason": reason}
+            app.logger.info("face enrolment for %s dropped: %s", name, reason)
+
+    def _pending_name(now: float) -> str | None:
+        """The name waiting for a frame, once face_enroll_timeout_s has not run out."""
+        if face_state["pending"] is not None and now - face_state["armed_at"] > cfg.gaze.face_enroll_timeout_s:
+            _end_enrolment("timed out")
+        return face_state["pending"]
+
     def _wants_look(now: float) -> bool:
         """Whether this quiet line should carry a silent look: Eyes Open, awake, the models
-        on disk, and an enrolment waiting for a frame or someone enrolled and face_check_s
-        gone by since the last look."""
+        on disk, face_retry_s gone by since the last look, and an enrolment waiting for a
+        frame or someone enrolled and face_check_s gone by."""
         if not (cfg.gaze.enabled and behavior.snapshot().camera_enabled) or state.muted or state.asleep:
             return False
-        if not face_book.models_present():
+        if not face_book.models_present() or now - face_state["last_look"] < cfg.gaze.face_retry_s:
             return False
-        return face_state["pending"] is not None or (
+        return _pending_name(now) is not None or (
             bool(face_book.names()) and now - face_state["last_look"] >= cfg.gaze.face_check_s)
+
+    def _frame_follows(req: dict) -> bool:
+        """The camera result says a frame is attached, but this request does not hold it:
+        speech-to-speech's tool follow-up prefetch, sent between the result and the frame."""
+        outputs = function_call_outputs(req)
+        try:
+            result = json.loads(outputs[-1][1]) if outputs else None
+        except ValueError:
+            return False
+        return isinstance(result, dict) and result.get("image_attached") is True
 
     def _on_silent_look(req: dict) -> None:
         """The frame from the brain's own camera call: enrol the waiting name, or match the
         enrolled faces. The frame is never kept, logged or sent on."""
-        face_state["awaiting_frame"] = False
         if state.muted or state.asleep or not behavior.snapshot().camera_enabled:
+            face_state["awaiting_frame"] = False
             return
+        # The latest look was sent after the enrolment was asked for: its frame is the one
+        # to enrol. A frame from an earlier look is only matched.
+        enrol_look = face_state["look_seq"] > face_state["armed_seq"]
         jpeg = attached_jpeg(req)
         if jpeg is None:
+            if _frame_follows(req):
+                app.logger.info("silent look: the frame has not arrived yet")
+                return
+            face_state["awaiting_frame"] = False
             app.logger.info("silent look: no frame came back")
+            if enrol_look:
+                _end_enrolment("no frame")
             return
-        name = face_state["pending"]
-        if name is not None:
+        face_state["awaiting_frame"] = False
+        name = _pending_name(time.time())
+        if name is not None and enrol_look:
             face_state["pending"] = None
             ok = face_book.enroll(name, jpeg)
             face_state["last_enrolment"] = {"name": name, "ok": ok}
@@ -903,6 +940,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                 # A line nobody said to Rocky: the frame comes back as a sight
                 # continuation that is answered with nothing (_on_silent_look).
                 face_state["last_look"] = now
+                face_state["look_seq"] += 1
                 face_state["awaiting_frame"] = True
                 preface.append(call_item(CAMERA_TOOL, SILENT_LOOK_ARGS))
             if kind is None:
@@ -1333,7 +1371,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
 
     @app.get("/api/faces")
     def api_faces():
-        return jsonify(ok=True, names=face_book.names(), pending=face_state["pending"],
+        return jsonify(ok=True, names=face_book.names(), pending=_pending_name(time.time()),
                        last_enrolment=face_state["last_enrolment"],
                        camera_enabled=behavior.snapshot().camera_enabled,
                        models_present=face_book.models_present())
@@ -1358,6 +1396,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
         if not face_book.models_present():
             return jsonify(ok=False, error="face models missing: run scripts/fetch_face_models.py"), 503
         face_state["pending"] = name
+        face_state["armed_at"] = time.time()
+        face_state["armed_seq"] = face_state["look_seq"]
         return jsonify(ok=True, pending=name), 202
 
     @app.delete("/api/faces")
@@ -1669,6 +1709,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
         on_chat_log=_on_chat_log,
         campaigns=campaigns,
         on_campaign_switched=_on_campaign_switched,
+        # Eyes Closed withdraws consent, so an enrolment still waiting for a frame ends.
+        on_camera_off=lambda: _end_enrolment("cancelled"),
     )
 
     return app

@@ -66,7 +66,10 @@ class FaceBook:
 
     def enroll(self, name: str, jpeg: bytes) -> bool:
         """Add the one face in the frame to name. False unless exactly one face is there:
-        with two or more, the face under the name may be a bystander who never agreed."""
+        with two or more, the face under the name may be a bystander who never agreed.
+        False too when that face already matches someone else enrolled: it is theirs."""
+        import numpy as np
+
         name = name.strip()
         if not name:
             return False
@@ -76,6 +79,11 @@ class FaceBook:
                 log.info("enrol %s: %d faces in the frame, need exactly one", name, len(faces))
                 return False
             _, embedding, _ = faces[0]
+            for other, known in self._people.items():
+                if other != name and float(np.max(np.asarray(known, dtype=np.float32)
+                                                  @ np.asarray(embedding, dtype=np.float32))) >= self.threshold:
+                    log.info("enrol %s: the face already matches %s", name, other)
+                    return False
             self._people.setdefault(name, []).append(embedding)
             self._save()
         log.info("enrolled a face for %s", name)

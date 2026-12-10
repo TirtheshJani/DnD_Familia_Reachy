@@ -111,13 +111,18 @@ class Gaze(GazeConfig):
     sound_direction_timeout_s. face_check_s: at most this often, on a line not said to
     Rocky, the brain adds a camera call of its own and matches the frame against the
     enrolled faces (faces.py), only while camera_enabled and someone is enrolled;
-    face_threshold is the match cosine, face_models_dir where the two models live."""
+    face_threshold is the match cosine, face_models_dir where the two models live.
+    face_retry_s: the least time between two looks, even while an enrolment waits for
+    one; face_enroll_timeout_s: an enrolment nobody has given a frame by then is
+    dropped (the companion UI stops asking after 3 minutes)."""
     enabled: bool = False
     use_sound_direction: bool = True
     sound_direction_timeout_s: float = 0.15
     face_check_s: float = 45.0
     face_threshold: float = 0.36
     face_models_dir: str = "data/models"
+    face_retry_s: float = 10.0
+    face_enroll_timeout_s: float = 180.0
 
 
 @dataclass(frozen=True)
