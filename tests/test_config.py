@@ -93,3 +93,17 @@ def test_a_misspelt_motion_key_still_fails_loudly(tmp_path):
     p.write_text(MINIMAL + '\n[motion]\nreaction_gap = 30\n')
     with pytest.raises(TypeError):
         load_config(p)
+
+
+def test_barge_in_section_is_optional_with_defaults(tmp_path):
+    p = tmp_path / "brain.toml"
+    p.write_text(MINIMAL)
+    cfg = load_config(p)
+    assert cfg.barge_in.after_s == 1.0 and cfg.barge_in.min_ms == 700
+
+
+def test_barge_in_section_loads_when_present(tmp_path):
+    p = tmp_path / "brain.toml"
+    p.write_text(MINIMAL + '\n[barge_in]\nafter_s = 1.5\nmin_ms = 900\n')
+    cfg = load_config(p)
+    assert cfg.barge_in.after_s == 1.5 and cfg.barge_in.min_ms == 900

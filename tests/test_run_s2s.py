@@ -480,3 +480,249 @@ def test_first_text_delta_is_logged_once_per_stream(caplog: pytest.LogCaptureFix
         assert len(list(lm._iter_stream_events(lm._request([], {})))) == 4
     lines = [r.getMessage() for r in caplog.records if "first text delta" in r.getMessage()]
     assert len(lines) == 2 and all(run_s2s.FIRST_DELTA_RE.search(m) for m in lines)
+
+
+# Reply protection (Task 8). Stand-ins for the three event classes the realtime router
+# imports (speech_to_speech/pipeline/events.py), with the fields the patch reads.
+class _SpeechStartedEvent:
+    def __init__(self, audio_start_ms: int = 0, turn_id: str | None = None, turn_revision: int | None = None,
+                 reopened: bool = False, interrupt_response: bool = True) -> None:
+        self.audio_start_ms = audio_start_ms
+        self.turn_id = turn_id
+        self.turn_revision = turn_revision
+        self.reopened = reopened
+        self.interrupt_response = interrupt_response
+
+
+class _PartialTranscriptionEvent:
+    def __init__(self, delta: str, turn_id: str | None = None, turn_revision: int | None = None) -> None:
+        self.delta = delta
+        self.turn_id = turn_id
+        self.turn_revision = turn_revision
+
+
+class _TranscriptionCompletedEvent:
+    def __init__(self, transcript: str, turn_id: str | None = None, turn_revision: int | None = None) -> None:
+        self.transcript = transcript
+        self.turn_id = turn_id
+        self.turn_revision = turn_revision
+
+
+_ROUTER = SimpleNamespace(
+    SpeechStartedEvent=_SpeechStartedEvent,
+    PartialTranscriptionEvent=_PartialTranscriptionEvent,
+    TranscriptionCompletedEvent=_TranscriptionCompletedEvent,
+)
+
+
+class TTSInput:  # matched by class name, like EndOfResponse above
+    def __init__(self, text: str, turn_id: str, response_key: str) -> None:
+        self.text = text
+        self.turn_id = turn_id
+        self.response_key = response_key
+
+
+class AssistantOutputEvent:
+    def __init__(self, turn_id: str, response_key: str) -> None:
+        self.turn_id = turn_id
+        self.response_key = response_key
+
+
+def _make_reply_vad_cls():
+    """The VAD as the reply patch sees it: a speech start reopens the current turn when
+    _should_reopen_current_turn allows it (an uncommitted turn inside its grace), or starts
+    the next turn, then puts a SpeechStartedEvent on the queue (vad_handler.py:334, 657)."""
+
+    class FakeVAD:
+        def __init__(self, queue) -> None:
+            self.text_output_queue = queue
+            self._current_turn_id = "turn_1"
+            self._current_turn_revision = 0
+            self._turn_counter = 1
+            self.active_ms = 0.0
+
+        def _should_reopen_current_turn(self, audio_start_ms: int) -> bool:
+            return True
+
+        def _current_active_speech_duration_ms(self) -> float:
+            return self.active_ms
+
+        def process(self, chunk: dict):
+            self.active_ms = chunk.get("active_ms", self.active_ms)
+            if chunk.get("start"):
+                reopened = self._should_reopen_current_turn(1000)
+                if reopened:
+                    self._current_turn_revision += 1
+                else:
+                    self._turn_counter += 1
+                    self._current_turn_id = f"turn_{self._turn_counter}"
+                    self._current_turn_revision = 0
+                self.text_output_queue.put(_SpeechStartedEvent(
+                    audio_start_ms=1000, turn_id=self._current_turn_id,
+                    turn_revision=self._current_turn_revision, reopened=reopened))
+            yield from ()
+
+        def on_session_end(self) -> None:
+            self._current_turn_id = None
+
+    return FakeVAD
+
+
+def _make_reply_lm_cls():
+    class FakeLMOutputProcessor:
+        def __init__(self, queue) -> None:
+            self.text_output_queue = queue
+            self.speculative_turns = _FakeSpeculativeTurns()
+            self._tool_call_ids: list[str] = []
+
+        def process(self, items):
+            yield from items
+
+    return FakeLMOutputProcessor
+
+
+@pytest.fixture
+def reply_stack(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    """A patched VAD and LM output processor sharing one text_output_queue, reading the
+    persona named by a brain.toml like the real one."""
+    import queue as queue_mod
+    import re
+    from pathlib import Path
+
+    persona = tmp_path / "persona.yaml"
+    persona.write_text("name: Rocky\naliases: [rocky, rocki]\n", encoding="utf-8")
+    real = (Path(run_s2s._REPO_ROOT) / "config" / "brain.toml").read_text(encoding="utf-8")
+    toml = tmp_path / "brain.toml"
+    toml.write_text(re.sub(r'(?m)^persona = ".*"$', f'persona = "{persona.as_posix()}"', real), encoding="utf-8")
+    monkeypatch.setattr(run_s2s, "DEFAULT_BRAIN_TOML", toml, raising=False)
+    monkeypatch.delenv("FAMILIAR_BARGE_IN_AFTER_S", raising=False)
+    monkeypatch.delenv("FAMILIAR_BARGE_IN_MIN_MS", raising=False)
+
+    def build():
+        VAD, LM = _make_reply_vad_cls(), _make_reply_lm_cls()
+        assert run_s2s.patch_reply_protection(VAD, _ROUTER) is True
+        assert run_s2s.patch_reply_protection(VAD, _ROUTER) is False
+        run_s2s.patch_lm_output_processor(LM)
+        q = queue_mod.Queue()
+        vad, lm = VAD(q), LM(q)
+        list(vad.process({}))  # the VAD runs from session start, before any reply
+        return vad, lm, q
+
+    return build
+
+
+def _drain(q) -> list:
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+def _speech_starts(items: list) -> list[_SpeechStartedEvent]:
+    return [i for i in items if isinstance(i, _SpeechStartedEvent)]
+
+
+def _start_reply(lm, turn_id: str = "turn_1", key: str = "resp_1") -> None:
+    list(lm.process([AssistantOutputEvent(turn_id, key), TTSInput("Yes, master.", turn_id, key)]))
+
+
+def test_crosstalk_does_not_cancel_started_reply(reply_stack) -> None:
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+
+    # Table talk inside the reopen window: it neither reopens the answered turn nor cancels.
+    assert vad._should_reopen_current_turn(1000) is False
+    list(vad.process({"start": True, "active_ms": 400}))
+    list(vad.process({"active_ms": 650}))
+    q.put(_PartialTranscriptionEvent("pass me the dice", turn_id="turn_2", turn_revision=0))
+    starts = _speech_starts(_drain(q))
+    assert [(s.turn_id, s.turn_revision, s.reopened) for s in starts] == [("turn_2", 0, False)]
+    assert starts[0].interrupt_response is False
+
+
+def test_named_interruption_still_cancels(reply_stack, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAMILIAR_BARGE_IN_AFTER_S", "60")  # the name alone is enough
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    q.put(_PartialTranscriptionEvent("rocky stop", turn_id="turn_2", turn_revision=0))
+    items = _drain(q)
+    starts = _speech_starts(items)
+    assert [s.interrupt_response for s in starts] == [False, True]
+    late = starts[1]
+    assert (late.turn_id, late.turn_revision, late.reopened, late.audio_start_ms) == ("turn_2", 0, True, 1000)
+    assert any(isinstance(i, _PartialTranscriptionEvent) for i in items)  # still reaches the client
+
+    # Once cut off, the reply is not protected any more.
+    list(vad.process({"start": True, "active_ms": 400}))
+    assert _speech_starts(_drain(q))[-1].interrupt_response is True
+
+
+def test_long_interruption_cancels_after_grace(reply_stack, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Before the reply has spoken FAMILIAR_BARGE_IN_AFTER_S, even long speech does not cancel.
+    monkeypatch.setenv("FAMILIAR_BARGE_IN_AFTER_S", "60")
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    list(vad.process({"active_ms": 2000}))
+    assert [s.interrupt_response for s in _speech_starts(_drain(q))] == [False]
+
+    # After it, speech under FAMILIAR_BARGE_IN_MIN_MS (default 700) still does not cancel,
+    # and speech that reaches it cancels once.
+    monkeypatch.setenv("FAMILIAR_BARGE_IN_AFTER_S", "0")
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    list(vad.process({"active_ms": 650}))
+    assert [s.interrupt_response for s in _speech_starts(_drain(q))] == [False]
+    list(vad.process({"active_ms": 720}))
+    list(vad.process({"active_ms": 900}))
+    late = _speech_starts(_drain(q))
+    assert [(s.turn_id, s.interrupt_response, s.reopened) for s in late] == [("turn_2", True, True)]
+
+
+def test_ignored_turn_reopen_unchanged(reply_stack) -> None:
+    vad, lm, q = reply_stack()
+    # A tool-only answer (an ignored line, or an empty echo) carries no spoken text.
+    list(lm.process([AssistantOutputEvent("turn_1", "resp_idle")]))
+    assert vad._should_reopen_current_turn(1000) is True
+    list(vad.process({"start": True, "active_ms": 400}))
+    starts = _speech_starts(_drain(q))
+    assert [(s.turn_id, s.turn_revision, s.reopened, s.interrupt_response) for s in starts] == [
+        ("turn_1", 1, True, True)]
+
+
+def test_protection_ends_when_the_table_finishes_a_new_line(reply_stack) -> None:
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    # The crosstalk line gets its own response, which is not protected.
+    q.put(_TranscriptionCompletedEvent("pass me the dice", turn_id="turn_2", turn_revision=0))
+    list(vad.process({"start": True, "active_ms": 400}))
+    assert [s.interrupt_response for s in _speech_starts(_drain(q))] == [False, True]
+
+    # A new session numbers its turns from turn_1 again; an old reply must not block it.
+    vad2, lm2, q2 = reply_stack()
+    _start_reply(lm2, turn_id="turn_1")
+    vad2.on_session_end()
+    vad2._current_turn_id = "turn_1"
+    assert vad2._should_reopen_current_turn(1000) is True
+
+
+def test_persona_names_come_from_the_persona_brain_toml_names(reply_stack) -> None:
+    reply_stack()
+    assert run_s2s.persona_names(run_s2s.DEFAULT_BRAIN_TOML) == ("Rocky", "rocky", "rocki")
+
+
+def test_barge_in_thresholds_come_from_brain_toml(reply_stack) -> None:
+    import re
+
+    reply_stack()  # writes the brain.toml copy
+    toml = run_s2s.DEFAULT_BRAIN_TOML
+    text = re.sub(r"(?ms)^\[barge_in\].*?(?=^\[|\Z)", "", toml.read_text(encoding="utf-8"))
+    toml.write_text(text + "\n[barge_in]\nafter_s = 0\nmin_ms = 500\n", encoding="utf-8")
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    list(vad.process({"active_ms": 550}))
+    assert [s.interrupt_response for s in _speech_starts(_drain(q))] == [False, True]

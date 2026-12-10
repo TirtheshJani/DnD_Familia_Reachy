@@ -16,6 +16,10 @@ In speech-to-speech 1.0.0:
 5. A wedged handler leaves its pool unit "stuck" forever while /v1/pool still answers 200,
    so every reconnect gets session_limit_reached. A watchdog thread exits with code 70
    so start_all.sh restarts s2s.
+6. Any table talk reopened a turn Rocky was already answering, or cancelled the reply
+   (VADHandler reopen and the router's "speech during response" branch). Once a spoken
+   reply has started, crosstalk no longer does either; a long interruption or one that
+   names Rocky still does (patch_reply_protection).
 
 This wrapper applies surgical runtime guards before launching speech_to_speech.cli.main().
 """
@@ -52,6 +56,8 @@ FIRST_DELTA_RE = re.compile(r"LLM first text delta after (?P<s>[0-9.]+) s")
 # Robot-side tools that only move Rocky (robot_profile/familiar/profile.md, app.py
 # GESTURE_TOOLS). An unanswered call to one of these must not block later turns.
 ROBOT_GESTURE_TOOLS = frozenset({"play_emotion", "stop_emotion", "head_tracking", "move_head", "idle_do_nothing"})
+# Where the barge-in thresholds and the persona (for Rocky's name) are read from.
+DEFAULT_BRAIN_TOML = Path(_REPO_ROOT) / "config" / "brain.toml"
 
 
 def _env_float(name: str, default: float) -> float:
@@ -170,10 +176,16 @@ def patch_lm_output_processor(lm_proc_cls: type[Any]) -> bool:
         turn_id = getattr(lm_output, "turn_id", None) if is_end_of_response else None
         turn_revision = getattr(lm_output, "turn_revision", None) if is_end_of_response else None
 
+        # Set up by patch_reply_protection on the queue this unit's VAD shares.
+        guard = getattr(getattr(self, "text_output_queue", None), "_familiar_reply_guard", None)
         saw_response_done = False
         for item in orig_process(self, lm_output):
             if is_end_of_response and type(item).__name__ == "AssistantResponseDoneEvent":
                 saw_response_done = True
+            # TTSInput only carries non-empty text of a response that wants audio, so
+            # tool-only and empty responses (ignored lines, echoes) never start protection.
+            if guard is not None and type(item).__name__ == "TTSInput":
+                guard.reply_started(getattr(item, "turn_id", None), getattr(item, "response_key", None))
             yield item
 
         if is_end_of_response and saw_response_done and had_tool_calls:
@@ -183,6 +195,172 @@ def patch_lm_output_processor(lm_proc_cls: type[Any]) -> bool:
 
     committing_process._familiar_commit_patched = True  # type: ignore[attr-defined]
     lm_proc_cls.process = committing_process
+    return True
+
+
+def persona_names(config_path: Path | str) -> tuple[str, ...]:
+    """The persona's name and aliases, from the persona file brain.toml names (the same
+    names the brain's gate listens for). Empty, with a warning, if either file is unreadable."""
+    from familiar_brain.config import load_config
+    from familiar_brain.persona import load_persona
+
+    try:
+        persona = load_persona(Path(_REPO_ROOT, load_config(config_path).paths.persona))
+    except Exception as exc:
+        logger.warning("reply protection: no persona names (%s); only long speech can cut a reply off", exc)
+        return ()
+    return (persona.name, *persona.aliases)
+
+
+def _barge_in_thresholds(config_path: Path | str) -> tuple[float, float]:
+    """(after_s, min_ms): brain.toml [barge_in], then FAMILIAR_BARGE_IN_AFTER_S / _MIN_MS."""
+    from familiar_brain.config import BargeIn, load_config
+
+    try:
+        cfg = load_config(config_path).barge_in
+    except Exception as exc:
+        logger.warning("reply protection: brain.toml unreadable (%s); using default barge-in thresholds", exc)
+        cfg = BargeIn()
+    return (_env_float("FAMILIAR_BARGE_IN_AFTER_S", cfg.after_s),
+            _env_float("FAMILIAR_BARGE_IN_MIN_MS", cfg.min_ms))
+
+
+class _ReplyGuard:
+    """One pipeline unit's protected reply, shared through its text_output_queue by the
+    VAD, transcription and LM output threads. It sits in front of the queue's put, so it
+    sees every speech start and live transcript before the router does."""
+
+    def __init__(self, queue: Any, events: Any, *, after_s: float, min_ms: float,
+                 names: tuple[str, ...]) -> None:
+        self._put = queue.put
+        self._events = events
+        self._after_s = after_s
+        self._min_ms = min_ms
+        self._name_re = (re.compile(r"\b(" + "|".join(re.escape(n) for n in names) + r")\b", re.IGNORECASE)
+                         if names else None)
+        self._lock = threading.Lock()
+        self._turn: str | None = None  # the turn whose spoken reply is protected
+        self._key: str | None = None  # its response key; kept after the protection ends
+        self._started = 0.0
+        self._held: Any = None  # the speech start kept from cancelling the reply
+
+    def reply_started(self, turn_id: str | None, response_key: str | None) -> None:
+        with self._lock:
+            if turn_id is None or response_key == self._key:
+                return
+            self._turn, self._key, self._started, self._held = turn_id, response_key, time.monotonic(), None
+        logger.info("reply protection: reply to %s started; table talk will not cancel it", turn_id)
+
+    def protects(self, turn_id: str | None) -> bool:
+        with self._lock:
+            return self._turn is not None and turn_id == self._turn
+
+    def clear(self) -> None:
+        with self._lock:
+            self._turn, self._held = None, None
+
+    def put(self, item: Any, block: bool = True, timeout: float | None = None) -> None:
+        ev = self._events
+        barge = None
+        with self._lock:
+            if self._turn is not None:
+                if isinstance(item, ev.SpeechStartedEvent):
+                    if item.interrupt_response:
+                        item.interrupt_response = False
+                        self._held = item
+                        logger.info("reply protection: speech on %s kept from cancelling the reply to %s",
+                                    item.turn_id, self._turn)
+                elif isinstance(item, (ev.PartialTranscriptionEvent, ev.TranscriptionCompletedEvent)):
+                    text = str(getattr(item, "delta", None) or getattr(item, "transcript", "") or "")
+                    if (self._held is not None and item.turn_id == self._held.turn_id
+                            and self._name_re is not None and self._name_re.search(text)):
+                        barge = self._barge_in_locked("it names Rocky")
+                    elif isinstance(item, ev.TranscriptionCompletedEvent) and text.strip() and item.turn_id != self._turn:
+                        # The table finished a new line; its own response is never protected.
+                        self._turn, self._held = None, None
+        if barge is not None:
+            self._put(barge)
+        self._put(item, block, timeout)
+
+    def check_long_speech(self, active_ms: float) -> None:
+        with self._lock:
+            if (self._held is None or active_ms < self._min_ms
+                    or time.monotonic() - self._started < self._after_s):
+                return
+            barge = self._barge_in_locked(f"{active_ms:.0f} ms of speech")
+        self._put(barge)
+
+    def _barge_in_locked(self, why: str) -> Any:
+        held = self._held
+        logger.info("reply protection: speech on %s cuts off the reply to %s (%s)", held.turn_id, self._turn, why)
+        self._turn, self._held = None, None
+        # Same turn and revision as the held start, marked reopened so the realtime service
+        # reuses that input item; interrupt_response defaults to True, so the router cancels.
+        return self._events.SpeechStartedEvent(
+            audio_start_ms=held.audio_start_ms, turn_id=held.turn_id,
+            turn_revision=held.turn_revision, reopened=True,
+        )
+
+
+def patch_reply_protection(vad_cls: type[Any], router_mod: Any) -> bool:
+    """Once Rocky's spoken reply has started, table talk neither reopens that turn nor
+    cancels it, until the reply has spoken FAMILIAR_BARGE_IN_AFTER_S and the new speech
+    has FAMILIAR_BARGE_IN_MIN_MS of active audio, or its live transcript names Rocky.
+
+    The reply start comes from patch_lm_output_processor. The router honours
+    SpeechStartedEvent.interrupt_response (websocket_router.py, the "speech during
+    response" branch), so a held start goes out with it False and a barge-in sends the
+    start again with it True. router_mod supplies the event classes the router checks.
+    """
+    if getattr(vad_cls.process, "_familiar_reply_patched", False):
+        return False
+
+    after_s, min_ms = _barge_in_thresholds(DEFAULT_BRAIN_TOML)
+    names = persona_names(DEFAULT_BRAIN_TOML)
+    orig_should_reopen = vad_cls._should_reopen_current_turn
+    orig_process = vad_cls.process
+    orig_session_end = getattr(vad_cls, "on_session_end", None)
+
+    def guard_of(vad: Any) -> _ReplyGuard | None:
+        queue = getattr(vad, "text_output_queue", None)
+        if queue is None:
+            return None
+        guard = getattr(queue, "_familiar_reply_guard", None)
+        if guard is None:
+            guard = _ReplyGuard(queue, router_mod, after_s=after_s, min_ms=min_ms, names=names)
+            queue._familiar_reply_guard = guard
+            queue.put = guard.put
+        return guard
+
+    @functools.wraps(orig_should_reopen)
+    def reply_aware_should_reopen(self: Any, audio_start_ms: int) -> bool:
+        guard = guard_of(self)
+        if guard is not None and guard.protects(getattr(self, "_current_turn_id", None)):
+            return False
+        return orig_should_reopen(self, audio_start_ms)
+
+    @functools.wraps(orig_process)
+    def reply_aware_process(self: Any, audio_chunk: Any) -> Iterator[Any]:
+        guard = guard_of(self)
+        yield from orig_process(self, audio_chunk)
+        if guard is not None:
+            guard.check_long_speech(self._current_active_speech_duration_ms())
+
+    reply_aware_process._familiar_reply_patched = True  # type: ignore[attr-defined]
+    vad_cls._should_reopen_current_turn = reply_aware_should_reopen
+    vad_cls.process = reply_aware_process
+
+    if orig_session_end is not None:
+        @functools.wraps(orig_session_end)
+        def reply_aware_session_end(self: Any) -> Any:
+            guard = guard_of(self)
+            if guard is not None:
+                guard.clear()  # the next session numbers its turns from turn_1 again
+            return orig_session_end(self)
+
+        vad_cls.on_session_end = reply_aware_session_end
+    logger.info("reply protection: barge-in after %.1f s and %.0f ms of speech, or on %s",
+                after_s, min_ms, ", ".join(names) or "no names")
     return True
 
 
@@ -349,12 +527,14 @@ def apply_s2s_patches(
     from speech_to_speech.LLM.responses_api_language_model import ResponsesApiModelHandler  # type: ignore[import-not-found]
     from speech_to_speech.TTS.kokoro_handler import KokoroTTSHandler  # type: ignore[import-not-found]
     from speech_to_speech.VAD.vad_handler import VADHandler  # type: ignore[import-not-found]
+    from speech_to_speech.api.openai_realtime import websocket_router  # type: ignore[import-not-found]
 
     patch_vad_handler(
         VADHandler,
         max_turn_audio_s=max_turn_audio_s,
         max_turn_revisions=max_turn_revisions,
     )
+    patch_reply_protection(VADHandler, websocket_router)
     patch_lm_output_processor(LMOutputProcessor)
     patch_chat_pending_tools(Chat)
     patch_responses_request(ResponsesApiModelHandler)

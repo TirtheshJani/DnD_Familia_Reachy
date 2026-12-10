@@ -36,3 +36,16 @@ def test_start_all_does_not_set_finite_max_speech_ms() -> None:
     args = _s2s_args()
     assert "--llm_backend" in args, f"S2S_ARGS did not evaluate as expected: {args}"
     assert "--max_speech_ms" not in args
+
+
+def _flag(args: list[str], name: str) -> str:
+    assert name in args, f"{name} missing from S2S_ARGS: {args}"
+    return args[args.index(name) + 1]
+
+
+def test_start_all_reply_grace_after_an_incomplete_turn() -> None:
+    """Smart Turn's "incomplete" grace was 1200 ms; table talk inside it reopened the turn
+    and threw Rocky's reply away (P38). The unanswered-turn cap stays at 1500 ms."""
+    args = _s2s_args()
+    assert _flag(args, "--smart_turn_max_wait_ms") == "800"
+    assert _flag(args, "--unanswered_reopen_ms") == "1500"

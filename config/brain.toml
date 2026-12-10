@@ -51,3 +51,10 @@ expressiveness = 60
 curiosity = 50
 bravery = 55
 camera_enabled = false
+
+[barge_in]
+# Read by scripts/run_s2s.py. Once Rocky has started a spoken reply, table talk cuts it off
+# only after the reply has spoken after_s seconds and the new speech has min_ms of active
+# audio, or at once when the live transcript names Rocky (the persona's name or an alias).
+after_s = 1.0
+min_ms = 700

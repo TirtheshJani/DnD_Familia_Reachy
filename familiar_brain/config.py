@@ -91,6 +91,16 @@ class Behavior:
 
 
 @dataclass(frozen=True)
+class BargeIn:
+    # Read by scripts/run_s2s.py, not the brain. Once Rocky's reply has started, table talk
+    # cancels it only after the reply has spoken this long and the new speech has this much
+    # active audio, or when the speech names Rocky. FAMILIAR_BARGE_IN_AFTER_S and
+    # FAMILIAR_BARGE_IN_MIN_MS override them for one launch.
+    after_s: float = 1.0
+    min_ms: float = 700.0
+
+
+@dataclass(frozen=True)
 class Config:
     server: Server
     upstream: Upstream
@@ -102,6 +112,7 @@ class Config:
     motion: Motion = Motion()
     speakers: Speakers = Speakers()
     behavior: Behavior = Behavior()
+    barge_in: BargeIn = BargeIn()
 
 
 # Settings for the DoA glances, gone since head tracking became always on (deviation
@@ -132,4 +143,5 @@ def load_config(path: Path | str) -> Config:
         motion=Motion(**{k: v for k, v in raw.get("motion", {}).items() if k not in RETIRED_MOTION_KEYS}),
         speakers=speakers_cfg,
         behavior=behavior_cfg,
+        barge_in=BargeIn(**raw.get("barge_in", {})),
     )

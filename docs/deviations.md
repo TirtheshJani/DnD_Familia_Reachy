@@ -1848,6 +1848,135 @@ before-and-after table, which Task 13 fills.
 `test_app_expression`, `test_app_knowledge`, `test_app_learning`, `test_app_sight`,
 `test_companion_ui`): 114 passed, 3 skipped (the WSL-only s2s package tests).
 
+## P38. Table talk no longer cancels Rocky's reply (2026-12-09)
+
+**Hook points (Step 1),** read in the installed speech_to_speech 1.0.0
+(`~/.venvs/s2s/lib/python3.12/site-packages/speech_to_speech/` in WSL):
+
+- `VAD/vad_handler.py:247` `VADHandler._should_reopen_current_turn`, already wrapped by
+  `patch_vad_handler` (`scripts/run_s2s.py:92-151`). It decides reopen for
+  `_begin_pending_reopen_if_needed` (:272), `_ensure_turn_for_speech_start` (:334) and the
+  shorter continuation threshold in `_active_speech_min_ms` (:241). A reopen makes the
+  answered revision stale, which is the "LLM generation cancelled (stale speculative turn)"
+  line.
+- `VAD/vad_handler.py:657-665` puts `SpeechStartedEvent(...)` on the unit's
+  `text_output_queue` with `interrupt_response` left at its default, True
+  (`pipeline/events.py:36-42`, `Field(default=True, exclude=True)`, so it never reaches the
+  wire). s2s itself already sends `interrupt_response=False` for a late start (:806-815).
+- `api/openai_realtime/websocket_router.py:866-871` reads `in_response` and
+  `response_pending`, :880-884 computes `interrupt_enabled = text_msg.interrupt_response and
+  ...`, and :889-905 cancels, flushes and logs "speech during %s: cancelled, queue flushed"
+  (:901-905). The loop is a closure inside `create_app` (:498), so the only way in without
+  editing s2s is the event's `interrupt_response` field. `handlers/audio.py:165-171`
+  (`on_speech_started`) honours the same field before it cancels an active response.
+- The first text delta lives only in the local loop of
+  `LLM/base_openai_compatible_language_model.py:626-668` (`_consume_streaming`); the handler
+  keeps no per-turn state that the VAD or the router could read. So the plan's fallback
+  applies: the reply start is recorded in the existing `LMOutputProcessor` patch, keyed by
+  the response key, at the first `TTSInput` (`LLM/lm_output_processor.py:205-223`, only for
+  non-empty text in a response that wants audio). Text reaches it after the reopen grace
+  (`_flush` waits in `_turn_output_allowed`, :496-499) and, with `stream_batch_sentences=3`
+  (:173), usually as one chunk when a two-sentence reply has finished generating.
+- Live transcripts: `STT/transcription_notifier.py:42-92` puts `PartialTranscriptionEvent`
+  and `TranscriptionCompletedEvent` on the same `text_output_queue`.
+
+**What changed.** `scripts/run_s2s.py` has `patch_reply_protection(vad_cls, router_mod) ->
+bool`, applied in `apply_s2s_patches()` right after `patch_vad_handler`, with
+`speech_to_speech.api.openai_realtime.websocket_router` as `router_mod` (it supplies the
+event classes the router checks, so the file still imports nothing from s2s at load time).
+Per pipeline unit, a `_ReplyGuard` sits in front of `put` on the unit's `text_output_queue`,
+which the VAD, the transcription notifier, the LM output processor and the router all share.
+
+- `patch_lm_output_processor` now tells the guard when a response yields its first
+  `TTSInput`; that response's turn is protected from then on. Tool-only and empty
+  responses never yield one, so they are never protected.
+- While a reply is protected, `_should_reopen_current_turn` returns False for its turn, so
+  table talk starts a new turn instead of making the answer stale. Other turns reopen
+  exactly as before.
+- A `SpeechStartedEvent` put while a reply is protected goes out with
+  `interrupt_response=False`, so neither the router (:880-905) nor `on_speech_started`
+  cancels. The guard holds on to it.
+- Barge-in sends the held start again with `interrupt_response` True, the same turn,
+  revision and `audio_start_ms`, and `reopened=True` so the realtime service reuses that
+  input item. It fires when the live transcript of the held turn (partial or completed)
+  names the persona (whole word, any case, as the gate matches), or, checked after every VAD
+  chunk, when the reply has been speaking `FAMILIAR_BARGE_IN_AFTER_S` (default 1.0) and the
+  current speech has `FAMILIAR_BARGE_IN_MIN_MS` (default 700) of active audio
+  (`_current_active_speech_duration_ms`). It fires once, and the reply is not protected
+  after it.
+- Protection ends when a non-empty transcript completes for another turn (that line gets
+  its own response, which is not protected), when a newer reply starts, at barge-in, and
+  in `on_session_end` (a new session numbers its turns from `turn_1` again).
+- Names come from the persona file `config/brain.toml` names (`[paths] persona`), name plus
+  aliases, the same list the gate uses. The thresholds come from a new `[barge_in]`
+  section (`after_s = 1.0`, `min_ms = 700`, `familiar_brain.config.BargeIn`), and the two
+  environment variables the plan names override it for one launch. If either file cannot be
+  read, s2s still starts: default thresholds, no names, and a warning.
+- `scripts/start_all.sh`: `--smart_turn_max_wait_ms 800` (was 1200);
+  `--unanswered_reopen_ms 1500` unchanged.
+
+**Differs from the plan.** (1) Reply start is the plan's fallback (Step 1, above), not the
+first text delta. It comes later: after the reopen grace, and with three-sentence batching
+usually when the whole reply has been generated, so table talk while llama is still
+writing the reply can still cancel it. (2) `familiar_brain/responses_api.py` is unchanged.
+The `TTSInput` the LM output processor already sees is the marker: it exists only for
+spoken text, never for the brain's `idle_do_nothing` or empty responses. (3) The plan
+does not say when protection ends; the rules above are mine. A known gap follows from
+them: once the table finishes a new line during the reply, the next speech start can
+cancel the rest of the reply again. (4) The two thresholds live in `config/brain.toml` as
+well as the environment, per the Global Constraints. (5) Extra tests beyond the plan's
+four: protection ending, the persona names, `brain.toml` thresholds, the `[barge_in]`
+config section, and the `start_all.sh` grace.
+
+**What this does and does not reach, measured on the 2026-11-26 run.** In
+`data/logs/20261126-185149/s2s.log`, 0 of the 1,045 "speech during pending response", 1
+"speech during response" and 476 "stale speculative turn" cancellations fell between a
+spoken reply's `ASSISTANT:` text and its "Response done". The only "speech during response"
+(19:13:57.479) cut an empty response. All of them came before a reply had any text, which
+the plan's rule leaves alone on purpose: the brain decides IGNORE or ADDRESSED and only a
+reply's text marks it as worth protecting. So on that night's traffic this patch would
+have saved no logged cancellation. The shorter grace touches more: 1,203 segments ended
+"Smart Turn: incomplete" and each waited 1200 ms, now 800 ms.
+
+**Risk for Task 13 and Task 14: the client cuts the audio itself.** `interrupt_response`
+never reaches the wire, and the realtime service still sends
+`input_audio_buffer.speech_started` for a held start. `reachy_familiar/audio_bridge.py:480-495`
+(the `--native-robot` client) clears the robot's audio buffer and mutes the rest of the
+reply on every `speech_started`, so with that client table talk still silences Rocky on
+the robot, whatever s2s does. I could not read how the Pollen
+`reachy_mini_conversation_app` handles that event (its source is not on this laptop). The
+Task 14 check "Say 'Rocky, are you ready?' while someone else keeps talking" will show it.
+Changing either client is outside this task's files and, for the robot, outside the plan.
+
+**Checked against the real speech_to_speech 1.0.0** in the WSL s2s venv, no models loaded:
+`apply_s2s_patches()` patched the real `VADHandler`. A real `LMOutputProcessor` turned a
+text chunk into a `TTSInput` and started protection. Reopen of the answered turn was
+then refused, a real `SpeechStartedEvent` for the crosstalk went out with
+`interrupt_response=False` (its wire form has no such field), and a real
+`PartialTranscriptionEvent` "Rocky stop" produced a second `SpeechStartedEvent`
+(`interrupt_response=True`, `reopened=True`, same turn). The router and service paths that
+read the flag were read, not run.
+
+**Tests added.** `tests/test_run_s2s.py`: `test_crosstalk_does_not_cancel_started_reply`,
+`test_named_interruption_still_cancels`, `test_long_interruption_cancels_after_grace`,
+`test_ignored_turn_reopen_unchanged`, `test_protection_ends_when_the_table_finishes_a_new_line`,
+`test_persona_names_come_from_the_persona_brain_toml_names`,
+`test_barge_in_thresholds_come_from_brain_toml`. `tests/test_config.py`:
+`test_barge_in_section_is_optional_with_defaults`, `test_barge_in_section_loads_when_present`.
+`tests/test_start_all_vad_args.py`: `test_start_all_reply_grace_after_an_incomplete_turn`
+(skipped on Windows; run in WSL, failed on the old `start_all.sh`, passes now).
+
+**Test runs.** All new tests failed first for the missing feature. On Windows,
+`test_run_s2s`, `test_config`, `test_start_all_vad_args`, the brain test files that read
+`brain.toml` (`test_app_*`, `test_companion_ui`, `test_learning`,
+`test_native_robot_and_profiles`, `test_r4_checkpoint`, `test_replay`, `test_speaker_id`,
+`test_upstream`), `test_latency_report` and e2e tiers 1 and 2: 394 passed, 5 skipped and
+9 failed. Those 9 (`test_t1_f08_*`, `test_t1_f12_*`, `test_t2_f08_*`, `test_t2_f12_4`) fail
+the same way with this change stashed, because they need gitignored notes and session files
+this worktree does not have. In WSL with the s2s interpreter (pytest borrowed from the
+brain venv), `tests/test_run_s2s.py` gave 20 passed, which includes the three real-s2s tests
+that are skipped on Windows. `tests/test_start_all_vad_args.py` with the brain venv: 2 passed.
+
 <!-- end of lane B section -->
 
 ### Lane C: expression and voice (Tasks 10 to 12)
