@@ -212,3 +212,41 @@ def test_reply_start_holds_eye_contact():
 def test_reply_start_when_idle_turns_tracking_on():
     clock, gd = make()
     assert gd.on_reply_start() == [TRACK_ON]
+
+
+def test_look_away_does_not_outlast_engagement():
+    """A look-away near the end of the window must not leave Rocky staring at the floor
+    for idle_shift_s once the window closes (no DOA, so no bearing ever arrives)."""
+    clock, gd = make()
+    t0 = clock.t
+    assert gd.on_line(addressed=True, awake=True) == [TRACK_ON]
+    clock.t = t0 + 7  # 7 s of tracking, window open to t0 + 8
+    assert gd.on_line(addressed=False, awake=True) == [TRACK_OFF, ("look", "down")]
+    clock.t = t0 + 14  # window closed
+    out = looks(gd.on_line(addressed=False, awake=True))
+    assert len(out) == 1 and out[0] in SIDES
+    assert gd.tracking is False
+
+
+def test_look_away_closing_with_window_still_holds_min_hold():
+    clock, gd = make()
+    t0 = clock.t
+    gd.on_line(addressed=True, awake=True)
+    clock.t = t0 + 7.5
+    assert gd.on_line(addressed=False, awake=True) == [TRACK_OFF, ("look", "down")]
+    clock.t = t0 + 9  # window closed, but only 1.5 s since the look-down
+    assert gd.on_line(addressed=False, awake=True) == []
+    clock.t = t0 + 10.5  # min_hold_s (3) passed: back up off the floor
+    out = looks(gd.on_line(addressed=False, awake=True))
+    assert len(out) == 1 and out[0] in SIDES
+
+
+def test_idle_wait_after_engagement_ignores_earlier_glance():
+    """A glance before tracking does not shorten the idle wait after the release."""
+    clock, gd = make()
+    t0 = clock.t
+    assert gd.on_line(addressed=False, awake=True, bearing="left") == [("look", "left")]
+    clock.t = t0 + 5
+    assert gd.on_line(addressed=True, awake=True) == [TRACK_ON]
+    clock.t = t0 + 14  # window closed at t0 + 13; 9 s since tracking began
+    assert gd.on_line(addressed=False, awake=True) == [TRACK_OFF]

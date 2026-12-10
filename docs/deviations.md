@@ -1733,6 +1733,18 @@ Where the plan left it open:
   glance: after a glance at a voice, a line with no bearing starts the idle look-around once
   `speaker_glance_s` has passed, instead of waiting the full `idle_shift_s`.
 - A placed voice that is already where Rocky looks gives nothing, not an idle shift.
+- A look-away never outlasts the engage window (review fix). If the window closes while the
+  head is still down from a look-away, the next line with no bearing gives an idle look
+  (left, front or right, `home` weighted) once `look_away_s` and `min_hold_s` have passed,
+  instead of waiting `idle_shift_s`. Before the fix, an addressed line at t=0 followed by plain
+  lines every 7 s (the evidence's cadence, no DOA) left the head down from t=7 to t=28.
+- `("track", True)` clears the "last move was a glance" flag, so the idle wait after an
+  engagement is `idle_shift_s` from the track-on, whatever happened before it (review fix).
+- Note for Task 3: `on_reply_start` before any `on_line` turns tracking on even if Rocky is
+  muted, because the director only learns `awake` from `on_line`. Call it only on a real
+  reply, after the turn's `on_line`.
+- The `speaker_glance_s` rule above can alternate glance and idle look every 3 to 4 s when DOA
+  is intermittent (bounded by `min_hold_s`). Revisit in Task 11 tuning.
 - `on_reply_start` (no behaviour given): Rocky starting to speak extends the engage window to
   at least `now + engage_s` and turns tracking on if it is off. Task 3 decides whether to call
   it.
@@ -1754,7 +1766,10 @@ Beyond the plan: `test_gaze_config_defaults`,
 `test_glance_after_engagement_released`,
 `test_not_awake_from_the_start_still_sends_track_off_once`,
 `test_waking_after_sleep_starts_fresh`, `test_reply_start_holds_eye_contact`,
-`test_reply_start_when_idle_turns_tracking_on`. 16 tests, 0.3 s.
+`test_reply_start_when_idle_turns_tracking_on`. 16 tests, 0.3 s. Review fixes added
+`test_look_away_does_not_outlast_engagement`,
+`test_look_away_closing_with_window_still_holds_min_hold`,
+`test_idle_wait_after_engagement_ignores_earlier_glance`: 19 tests, 0.5 s.
 
 <!-- end of lane A section -->
 

@@ -99,6 +99,7 @@ class GazeDirector:
         self._lock_start = now
         self._away_until = None
         self._last_move = now
+        self._last_was_glance = False
         log.info("gaze: tracking on")
         return [("track", True)]
 
@@ -125,7 +126,13 @@ class GazeDirector:
             self._move(now, bearing, glance=True)
             log.info("gaze: glance %s", bearing)
             return [("look", bearing)]
-        wait = self.cfg.speaker_glance_s if self._last_was_glance else self.cfg.idle_shift_s
+        if self._gaze in ("up", "down"):
+            # A look-away the window outlived: come back up, do not idle on the floor.
+            wait = self.cfg.look_away_s
+        elif self._last_was_glance:
+            wait = self.cfg.speaker_glance_s
+        else:
+            wait = self.cfg.idle_shift_s
         if since < wait:
             return []
         options = [d for d in IDLE_DIRECTIONS if d != self._gaze]
