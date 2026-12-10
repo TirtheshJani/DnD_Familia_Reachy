@@ -97,8 +97,13 @@ class Gaze(GazeConfig):
     """[gaze]: the GazeDirector's timings (familiar_brain/gaze.py GazeConfig, defaults
     there) and whether it runs at all. Off keeps the old policy, tracking always on while
     awake (attention.py). Default off for a brain.toml written before the director, as
-    camera_enabled is default on for minimal configs; config/brain.toml sets it true."""
+    camera_enabled is default on for minimal configs; config/brain.toml sets it true.
+    use_sound_direction: glance toward the voice the robot's mic array places
+    (robot_link.py), asked once per turn and waited on for at most
+    sound_direction_timeout_s."""
     enabled: bool = False
+    use_sound_direction: bool = True
+    sound_direction_timeout_s: float = 0.15
 
 
 @dataclass(frozen=True)

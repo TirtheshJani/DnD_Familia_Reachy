@@ -1853,6 +1853,67 @@ all pass. The other app test files and `tests/e2e` give 12 failed, 383 passed, t
 tests and counts with this task's changes stashed: they read gitignored repo data (DM notes,
 the 2026-09-16 session, the knowledge db) that the worktree does not have.
 
+## P34. Look toward the voice (2026-12-09)
+
+New `familiar_brain/robot_link.py`: `RobotLink(host: str | None, *, timeout_s: float = 0.15)`
+and `RobotLink.bearing() -> str | None`, as the plan's Interfaces block gives them. It GETs
+`http://<host>:8000/api/state/doa` (a `host:port` is used as given, as `probe_robot.py` does)
+and maps the angle: under 1.05 rad `"left"`, over 2.09 `"right"`, else `"front"`
+(`bearing_from_angle`). `None` when `speech_detected` is false, on any error, bad JSON, non-200
+or timeout, with no host, or when `data/robot_caps.json` says `has_doa: false`. After 3
+failures in a row it asks nothing for 60 s; a success resets the count. One
+`requests.Session`, GET only.
+
+Robot check, one read-only GET on 2026-12-09 to `http://10.0.0.100:8000/api/state/doa`:
+HTTP 200 in 9.7 ms, body `{"angle":0.36651915311813354,"speech_detected":false}`. The shape
+the plan assumes (angle in radians, `speech_detected`) is what daemon 1.16.0 sends, so nothing
+was changed for it.
+
+Wiring: `create_app` builds the link when `[gaze] enabled` and `use_sound_direction` are both
+true, host from `ROBOT_HOST`. In `/v1/responses`, on the streamed path, for a spoken line
+(`kind is None`) and only while awake and unmuted, `bearing()` is called once on the request
+thread right before `_preface`, which passes it to `attention.items(..., bearing=...)`. The
+JSON (non-streaming) path has no preface, so it does not ask. The director already handled a
+bearing (P32): a glance on a non-addressed line, the tracked face's side on an addressed one.
+
+Config: `[gaze] use_sound_direction = true` (plan) and `sound_direction_timeout_s = 0.15` in
+`config/brain.toml` and the `Gaze` dataclass, same defaults there.
+
+Where the plan left it open, or differs:
+- The time budget. `requests`' timeout bounds each socket wait, not name lookup or the total,
+  and `ROBOT_HOST` can be `reachy-mini.local` (launch.ps1 exports whichever target answered),
+  which may not resolve in WSL and can block for seconds. So the GET runs on a short-lived
+  daemon thread that the request thread joins for at most `timeout_s`; a turn never waits
+  longer. If the previous read is still running, that turn counts a failure instead of
+  starting another. The call is still made once per turn from the request thread before
+  `_preface`, as the plan says; only the socket work is on the helper thread.
+- Caps file. Read once at construction from the repo root
+  (`Path(__file__).parent.parent / "data" / "robot_caps.json"`), not the cwd. Missing,
+  unreadable, not JSON, or no `has_doa` key counts as unknown and the link calls; only an
+  explicit `has_doa: false` turns it off.
+- `FAMILIAR_NO_ROBOT=1` (what `start_all.sh --skip-robot` sets) means no host, whatever
+  `ROBOT_HOST` says. The plan names only `ROBOT_HOST`.
+- `tests/conftest.py` gains an autouse fixture that removes `ROBOT_HOST` from the environment,
+  so a test run from a shell that launch.ps1 started never reaches the real robot. Tests that
+  want a host set it themselves.
+- The replay harness accepts a `doa` field but still does not map it to a bearing; Task 4's
+  file list does not include `replay.py`, and the 2026-11-26 session has no DoA in it.
+
+Tests added, `tests/test_robot_link.py` (all against a local fake daemon):
+`test_bearing_maps_angles` (0.3 left, 1.57 front, 2.8 right), `test_no_speech_is_none`,
+`test_timeout_is_none_within_budget` (server sleeps 1 s, call returns `None` in under 0.3 s),
+`test_backs_off_after_three_failures` (no request for 60 s after three 500s, then asks again),
+`test_a_success_resets_the_failure_count`, `test_no_host_is_none_and_calls_nothing`,
+`test_caps_without_doa_disable_calls`, `test_missing_or_unclear_caps_still_call` (4 cases),
+`test_malformed_answer_is_none`, and through the app: `test_ignored_line_glances_toward_the_voice`
+(an ignored line with the voice on the right carries exactly `move_head right`),
+`test_sound_direction_off_never_calls_the_robot`, `test_no_robot_env_never_calls_the_robot`.
+
+Run in the lane-a worktree: `tests/test_robot_link.py` with `test_config.py`, `test_attention.py`,
+`test_gaze.py`, `test_app_expression.py`, `test_replay.py`, `test_app_integration.py`,
+`test_native_robot_and_profiles.py`, `test_app_sight.py`, `test_probe_robot.py`, `test_companion_ui.py`,
+`test_phase2_companion.py` and `test_r4_checkpoint.py`: 160 passed.
+
 <!-- end of lane A section -->
 
 ### Lane B: responsiveness (Tasks 6 to 9)

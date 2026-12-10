@@ -68,6 +68,7 @@ from familiar_brain.responses_api import (
     wants_stream,
     with_instructions_and_tools,
 )
+from familiar_brain.robot_link import RobotLink
 from familiar_brain.session import SessionLog
 from familiar_brain.summariser import (
     Paused,
@@ -297,6 +298,11 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
     # [gaze] off keeps the old always-on tracking (attention.py).
     attention = Attention(state=state, director=GazeDirector(cfg.gaze, time.time, random.Random())
                           if cfg.gaze.enabled else None)
+    # Where the voice came from, for the director's glances (robot_link.py). launch.ps1
+    # exports ROBOT_HOST; --skip-robot (FAMILIAR_NO_ROBOT=1) means there is no robot to ask.
+    robot_link = (RobotLink(None if _no_robot_env() else (os.environ.get("ROBOT_HOST") or "").strip() or None,
+                            timeout_s=cfg.gaze.sound_direction_timeout_s)
+                  if cfg.gaze.enabled and cfg.gaze.use_sound_direction else None)
     checkpoint_lock = threading.Lock()
     speaker_embedder = make_speaker_embedder(
         cfg.speakers.backend, onnx_model_path=cfg.speakers.onnx_model_path
@@ -585,7 +591,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             campaign_profile=campaigns.active(),
         )
 
-    def _preface(text: str, decision: Decision, now: float) -> list[dict]:
+    def _preface(text: str, decision: Decision, now: float, bearing: str | None = None) -> list[dict]:
         """Robot-side tool calls that go out ahead of (or instead of) speech this turn.
 
         Order: attention first (a tracking toggle, and with [gaze] on a look), then a
@@ -597,11 +603,12 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
         after a mute the head stops following faces before the sleep gesture plays, and
         after an unmute follows them again before the wake gesture. A muted brain sends at
         most the tracking-off toggle and its cue: no reaction. A continuation passes no
-        text, so it carries no mood or reaction.
+        text, so it carries no mood or reaction. bearing is where the line's voice came
+        from (robot_link.py), for a glance.
         """
         items: list[dict] = []
         try:
-            items += attention.items(addressed=decision is Decision.ADDRESSED)
+            items += attention.items(addressed=decision is Decision.ADDRESSED, bearing=bearing)
             cue = state.consume_cue()
             if cue:
                 items += choreo.cue(cue, now)
@@ -797,7 +804,12 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             state.set_cue(AWAKE)
         if kind is None:
             _rewind_if_revision(_history_key(req), now)
-        preface = _preface(text, decision, now)
+        # Asked here, on the request thread, once per spoken line; never more than
+        # [gaze] sound_direction_timeout_s. Muted or asleep the head keeps still anyway.
+        bearing = (robot_link.bearing()
+                   if robot_link is not None and kind is None and not (state.muted or state.asleep)
+                   else None)
+        preface = _preface(text, decision, now, bearing=bearing)
         # How long the mood or reaction call took, which D2 and D9 say to watch live.
         timer.mark("preface")
         if decision is not Decision.ADDRESSED:

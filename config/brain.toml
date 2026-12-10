@@ -64,3 +64,8 @@ speaker_glance_s = 4.0
 min_hold_s = 3.0
 idle_shift_s = 20.0
 home = "front"
+# Glance toward the voice: one read-only GET per turn to the daemon's /api/state/doa on
+# ROBOT_HOST (familiar_brain/robot_link.py). A turn waits at most
+# sound_direction_timeout_s for it; off when data/robot_caps.json says has_doa = false.
+use_sound_direction = true
+sound_direction_timeout_s = 0.15
