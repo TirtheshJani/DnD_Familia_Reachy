@@ -1771,6 +1771,88 @@ Beyond the plan: `test_gaze_config_defaults`,
 `test_look_away_closing_with_window_still_holds_min_hold`,
 `test_idle_wait_after_engagement_ignores_earlier_glance`: 19 tests, 0.5 s.
 
+## P33. Wire gaze into turns (2026-12-09)
+
+`Attention` now delegates to the `GazeDirector` (P32) when `[gaze] enabled = true`, the new
+setting in `config/brain.toml`. `Attention(state=..., director=None)` and
+`Attention.items(*, addressed, bearing=None, known_face=None) -> list[dict]`: the director's
+`("track", b)` becomes `tracking_item(b)` and `("look", d)` becomes
+`call_item("move_head", {"direction": d})`, always after `tracking_item(False)` when tracking is
+on, since `move_head` is invisible under the tracker. With no director (`[gaze] enabled =
+false`) `items` is the old policy line for line: tracking on whenever awake, from the first
+line, off while muted or asleep, no `move_head`. The module docstring is rewritten.
+
+Wiring: `create_app` builds `GazeDirector(cfg.gaze, time.time, random.Random())` when enabled;
+`_preface` calls `attention.items(addressed=decision is Decision.ADDRESSED)`, so a greeting and
+a camera frame (both ADDRESSED when awake) count as engagement. `replay.py` builds the director
+the same way on its fake clock with a fixed seed (`GAZE_SEED = 0`), so a replay is repeatable;
+it already derived its gaze metrics from the items Attention emits, so that and the `items`
+call are its only changes. `bearing` and `known_face` are not passed yet (Tasks 4 and 5).
+
+Config: new `Gaze` dataclass in `familiar_brain/config.py`, a subclass of `gaze.GazeConfig`
+adding `enabled`, so the timings and their defaults live in one place and `cfg.gaze` goes
+straight to the director. `config/brain.toml` gets `[gaze]` with `enabled = true` and the
+plan's seven timings written out. Differs from the plan: the dataclass default for `enabled` is
+false, so a brain.toml with no `[gaze]` table (one written before this task, and the minimal
+configs the existing app and e2e tests write) keeps the old always-on tracking, the same
+pattern `camera_enabled` uses. The shipped config is on.
+
+Where the plan left it open, or differs:
+- State reconciling. `state.tracking` is what the robot was last told. A greeting (a new app
+  session, P16) and the revision rewind set it behind the director's back, so after the
+  director's commands `items` sends one more toggle if `state.tracking` and
+  `director.tracking` disagree. A revision therefore still gets its tracking toggle; a look
+  sent on the dropped first version is not sent again, and the director's timers are not put
+  back.
+- `on_reply_start` is not called. The Interfaces block does not ask for it, and the brain has
+  no turn on which to send anything once the reply starts (the preface goes out before the
+  first upstream frame). The addressed line already turns tracking on and opens `engage_s`.
+- The non-addressed return already went through `tool_call_events(preface or idle_items())`,
+  not `empty_response_events()` (that is only the echo path), so no change was needed there;
+  `test_ignored_line_can_carry_a_glance` pins it.
+- `longest_tracking_s <= 8.0` on the sample cannot hold, and the test asserts `<= 12.0`
+  instead. The director can change tracking only on a line, so a run lasts until the first
+  line after `max_lock_s` or the engage window. In the sample an addressed line at +138.6 s
+  is followed by 10.5 s with no line (Rocky's reply), so tracking stays on 10.5 s whatever
+  the timings: even `max_lock_s` 3 leaves that run. Two other runs are 9.3 s and 8.2 s (lines
+  4 to 5 s apart straddling the 6 s lock). Holding 8 s would need a turn the brain does not
+  get, which the Global Constraints rule out (no timer, no new channel).
+
+Numbers. Full-session replay (`scripts/replay_session.py` on
+`data/sessions/20261126-191123-88fd8f.jsonl`, `config/brain.toml`, `config/persona.yaml`):
+
+| run | lines | addressed | gestures | gestures_per_hour | tracking_on_share | longest_tracking_s | gaze_moves | max_gestures_in_any_60s |
+|---|---|---|---|---|---|---|---|---|
+| before (P31) | 1438 | 10 | 12 | 4.21 | 1.0 | 10255.0 | 0 | 2 |
+| after Task 3 | 1438 | 10 | 12 | 4.21 | 0.0056 | 17.13 | 235 | 2 |
+
+Gestures and moods are unchanged (alarmed 5, amused 5, sad 1, cheer 1). 235 looks over 2.85 h
+is about 82 an hour. The sample fixture gives tracking share 0.024, longest run 10.47 s and
+48 looks (about 148 an hour).
+
+Tests added:
+- `tests/test_attention.py`: `test_muted_sends_only_tracking_off` (muted and Deep Night: one
+  toggle off, then nothing for 200 lines, addressed or not, with bearings),
+  `test_look_is_preceded_by_tracking_off` (the look-away, and a look while `state.tracking`
+  was set on behind the director's back), `test_a_lost_tracking_toggle_is_sent_again`,
+  `test_ignored_lines_never_track_and_only_look`. The four existing tests now pass
+  `addressed=` and pin the no-director path.
+- `tests/test_app_expression.py`: `test_ignored_line_can_carry_a_glance`,
+  `test_addressed_line_turns_tracking_on_with_gaze`,
+  `test_muted_turns_carry_no_gaze_and_no_reaction`, `test_gaze_disabled_keeps_always_on`
+  (explicit `enabled = false`: the old sequence through a mute and an unmute). The `env`
+  fixture is unchanged for its importers; a `make_env` fixture appends extra brain.toml text.
+- `tests/test_replay.py`: `test_replay_gaze_targets` (share < 0.25, longest run <= 12 s, at
+  least 20 looks per replayed hour). `test_replay_counts_gestures_and_tracking` now runs with
+  `[gaze]` off, so it still pins the old always-on numbers.
+- `tests/test_config.py`: `test_gaze_section_loads_and_defaults_off_when_absent`.
+
+Run in the lane-a worktree: the task's files plus `tests/test_app_integration.py`,
+`test_gaze.py`, `test_app_sight.py`, `test_r4_checkpoint.py` and `test_phase2_companion.py`
+all pass. The other app test files and `tests/e2e` give 12 failed, 383 passed, the same 12
+tests and counts with this task's changes stashed: they read gitignored repo data (DM notes,
+the 2026-09-16 session, the knowledge db) that the worktree does not have.
+
 <!-- end of lane A section -->
 
 ### Lane B: responsiveness (Tasks 6 to 9)

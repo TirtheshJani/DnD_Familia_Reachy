@@ -9,6 +9,7 @@ import json
 import logging
 import math
 import os
+import random
 import sys
 import threading
 import time
@@ -37,6 +38,7 @@ from familiar_brain.companion_api import (
 from familiar_brain.campaign import CAMPAIGN_FILE, read_body, refresh_campaign, save_manual_campaign
 from familiar_brain.config import load_config
 from familiar_brain.gate import Decision, Gate
+from familiar_brain.gaze import GazeDirector
 from familiar_brain.knowledge import build_context
 from familiar_brain.lexicon import Lexicon
 from familiar_brain.live_index import LiveIndexer
@@ -292,7 +294,9 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
         if cfg.motion.llm_reaction else None,
         behavior_provider=behavior.snapshot,
     )
-    attention = Attention(state=state)
+    # [gaze] off keeps the old always-on tracking (attention.py).
+    attention = Attention(state=state, director=GazeDirector(cfg.gaze, time.time, random.Random())
+                          if cfg.gaze.enabled else None)
     checkpoint_lock = threading.Lock()
     speaker_embedder = make_speaker_embedder(
         cfg.speakers.backend, onnx_model_path=cfg.speakers.onnx_model_path
@@ -584,11 +588,12 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
     def _preface(text: str, decision: Decision, now: float) -> list[dict]:
         """Robot-side tool calls that go out ahead of (or instead of) speech this turn.
 
-        Order: attention first (a tracking toggle), then a pending cue (mute, unmute),
-        then the mood of the reply on an addressed turn or a reaction to the table on any
-        other; an AMBIENT line always gets one (motion.AMBIENT_FALLBACK_MOOD). Every turn
-        kind runs this, so the first line of the night switches tracking on whatever the
-        gate made of it. The tracking toggle leads so that on the turn
+        Order: attention first (a tracking toggle, and with [gaze] on a look), then a
+        pending cue (mute, unmute), then the mood of the reply on an addressed turn or a
+        reaction to the table on any other; an AMBIENT line always gets one
+        (motion.AMBIENT_FALLBACK_MOOD). Every turn kind runs this: with [gaze] off the
+        first line of the night switches tracking on whatever the gate made of it, and
+        with it on any line can carry a look around. The tracking toggle leads so that on the turn
         after a mute the head stops following faces before the sleep gesture plays, and
         after an unmute follows them again before the wake gesture. A muted brain sends at
         most the tracking-off toggle and its cue: no reaction. A continuation passes no
@@ -596,7 +601,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
         """
         items: list[dict] = []
         try:
-            items += attention.items()
+            items += attention.items(addressed=decision is Decision.ADDRESSED)
             cue = state.consume_cue()
             if cue:
                 items += choreo.cue(cue, now)

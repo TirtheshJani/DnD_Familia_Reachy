@@ -51,3 +51,16 @@ expressiveness = 60
 curiosity = 50
 bravery = 55
 camera_enabled = false
+
+[gaze]
+# The GazeDirector (familiar_brain/gaze.py): eye contact only while Rocky is engaged, a
+# look-away after max_lock_s, and a look around the table the rest of the time. false
+# keeps the old policy, face tracking always on while awake.
+enabled = true
+engage_s = 8.0
+max_lock_s = 6.0
+look_away_s = 2.0
+speaker_glance_s = 4.0
+min_hold_s = 3.0
+idle_shift_s = 20.0
+home = "front"

@@ -1,5 +1,5 @@
 import json
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
@@ -24,7 +24,9 @@ def persona():
 
 
 def test_replay_counts_gestures_and_tracking(cfg, persona):
-    """brain.toml gaps at expressiveness 60: 6 s between gestures, 10 s between reactions."""
+    """brain.toml gaps at expressiveness 60: 6 s between gestures, 10 s between reactions.
+    With [gaze] off, the old always-on tracking."""
+    cfg = replace(cfg, gaze=replace(cfg.gaze, enabled=False))
     lines = [
         {"ts": 1000.0, "text": "Okay, let's begin."},             # tracking on, no rule
         {"ts": 1010.0, "text": "Natural twenty!"},                # table rule: amused
@@ -69,6 +71,22 @@ def test_replay_baseline_on_sample(cfg, persona):
     }
     assert report.lines == 300
     assert 0.0 <= report.tracking_on_share <= 1.0
+
+
+def test_replay_gaze_targets(cfg, persona):
+    """With the GazeDirector (brain.toml [gaze] enabled = true) Rocky holds eye contact
+    only while engaged and looks around the rest of the time."""
+    assert cfg.gaze.enabled is True
+    lines = [json.loads(line) for line in SAMPLE.read_text(encoding="utf-8").splitlines()]
+    report = replay(lines, cfg=cfg, persona=persona)
+    hours = (lines[-1]["ts"] - lines[0]["ts"]) / 3600.0
+    assert report.tracking_on_share < 0.25
+    # The plan asked for <= 8.0 s. The brain can switch tracking off only on the next line,
+    # so a run lasts until the first line after max_lock_s or the engage window. In the
+    # sample an addressed line at +138.6 s is followed by 10.5 s of quiet (Rocky's reply),
+    # so 10.5 s is the floor here whatever the timings (docs/deviations.md P33).
+    assert report.longest_tracking_s <= 12.0
+    assert report.gaze_moves >= 20 * hours
 
 
 def test_cli_prints_the_report_as_json(capsys):
