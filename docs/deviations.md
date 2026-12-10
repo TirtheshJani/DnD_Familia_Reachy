@@ -1570,3 +1570,48 @@ UTC and the daemon logs it every second. The daemon has no motor reboot, so only
 clears it; the motor has shut its torque off (it stayed at -0.40 rad through "Returning robot to
 zero position"). Nothing Rocky sends to the antennas is larger than 0.22 rad, so a blocked or
 snagged antenna is the likely cause.
+
+## Rocky gaze, expression and responsiveness (plan of 2026-12-09)
+
+Plan: `docs/superpowers/plans/2026-12-09-rocky-gaze-expression-latency.md`. Entries are
+numbered P30 + task number (Task 0 is P30, Task 13 is P43). Each lane writes only inside its
+own section below, so the lanes merge without conflicts.
+
+Test baseline on 2026-12-09, Windows, `uv run pytest -q` with the P29 edits merged:
+843 passed, 12 skipped, 2 deselected (745 s).
+
+### Before and after
+
+Filled in by Task 1 (before) and Task 13 (after).
+
+<!-- end of before-and-after section -->
+
+### Preflight (Tasks 0 and 1)
+
+Entries P30 and P31.
+
+<!-- end of preflight section -->
+
+### Lane A: gaze (Tasks 2 to 5)
+
+Entries P32 to P35.
+
+<!-- end of lane A section -->
+
+### Lane B: responsiveness (Tasks 6 to 9)
+
+Entries P36 to P39.
+
+<!-- end of lane B section -->
+
+### Lane C: expression and voice (Tasks 10 to 12)
+
+Entries P40 to P42.
+
+<!-- end of lane C section -->
+
+### Integration (Task 13)
+
+Entry P43.
+
+<!-- end of integration section -->
