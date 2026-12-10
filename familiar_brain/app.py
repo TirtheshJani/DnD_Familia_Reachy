@@ -275,7 +275,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
     log = SessionLog(active_prof.sessions_dir)
     llm = LLMClient(base_url=cfg.upstream.base_url, classify_slot=cfg.upstream.classify_slot,
                     classify_timeout_s=cfg.upstream.classify_timeout_s,
-                    generate_slot=cfg.upstream.generate_slot,
+                    summary_slot=cfg.upstream.summary_slot,
                     classify_cooldown_s=cfg.upstream.classify_cooldown_s)
     gate = Gate(state=state, name=persona.name, aliases=persona.aliases,
                 follow_up_window_s=cfg.gate.follow_up_window_s,

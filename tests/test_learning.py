@@ -213,7 +213,7 @@ retention_days = 7
         fake.close()
     assert "learnt 1 of 1" in capsys.readouterr().out
     assert (tmp_path / "sessions" / "s1.summary.md").read_text() == SUMMARY
-    assert fake.requests[-1]["body"]["id_slot"] == 0
+    assert fake.requests[-1]["body"]["id_slot"] == 2  # the summary slot, never live slot 0
 
 
 def _long_raw(d: Path, sid: str, chars: int) -> Path:

@@ -80,7 +80,7 @@ def _table(client, text):
 
 
 def _chat_calls(fake):
-    return [r for r in fake.requests if r["path"].endswith("/chat/completions") and r["body"]["id_slot"] == 0]
+    return [r for r in fake.requests if r["path"].endswith("/chat/completions") and r["body"]["id_slot"] == 2]
 
 
 def test_startup_learns_a_session_that_was_never_ended(make):

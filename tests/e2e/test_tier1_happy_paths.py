@@ -654,7 +654,7 @@ def test_t1_f04_5_versions_md_documents_stt_bounds_and_stress_test():
 def test_t1_f05_1_start_all_configures_gemma4_qat_and_kv_quant():
     txt = (REPO_ROOT / "scripts" / "start_all.sh").read_text(encoding="utf-8")
     assert "gemma-4-E4B-it" in txt
-    assert "--jinja" in txt and "-np 2" in txt and "--mmproj-auto" in txt
+    assert "--jinja" in txt and "-np 3" in txt and "--mmproj-auto" in txt
     assert "-ctk" in txt and "-ctv" in txt
 
 
