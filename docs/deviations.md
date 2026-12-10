@@ -1584,6 +1584,14 @@ Test baseline on 2026-12-09, Windows, `uv run pytest -q` with the P29 edits merg
 
 Filled in by Task 1 (before) and Task 13 (after).
 
+Replay of the full 2026-11-26 session (`data/sessions/20261126-191123-88fd8f.jsonl`, 1438
+lines, 2.85 h) with `scripts/replay_session.py`, `config/brain.toml` and `config/persona.yaml`
+(see P31):
+
+| run | lines | addressed | gestures | gestures_per_hour | mood_counts | tracking_on_share | longest_tracking_s | gaze_moves | max_gestures_in_any_60s |
+|---|---|---|---|---|---|---|---|---|---|
+| before (main, 2026-12-09) | 1438 | 10 | 12 | 4.21 | alarmed 5, amused 5, sad 1, cheer 1 | 1.0 | 10255.0 | 0 | 2 |
+
 <!-- end of before-and-after section -->
 
 ### Preflight (Tasks 0 and 1)
@@ -1622,6 +1630,64 @@ uses. `python scripts/probe_robot.py 10.0.0.100` returned `daemon_version` 1.16.
 is null because no app was running (`current-app-status` returned `null`). Output pasted into
 `docs/versions.md`, section "Robot capabilities probe (2026-12-09)". So Task 4 can use
 `/api/state/doa` on this robot, and the 1.10.0 recorded earlier is out of date.
+
+## P31. Session replay harness (2026-12-09)
+
+New `familiar_brain/replay.py`: `replay(lines, *, cfg, persona) -> ReplayReport` with the nine
+fields the plan names. It builds the real `Gate`, `Attention` and `Choreographer` directly, as
+the unit tests do, with a fake clock that reads each line's `ts`, and runs every line in the
+order the `/v1/responses` route does: `state.remember`, `gate.decide`, then `_preface`
+(attention items first, then `for_addressed` or `for_table`). The gate gets no classifier and
+the Choreographer no mood or reaction classifier, matching `llm_classifier = false` and
+`llm_reaction = false` in `config/brain.toml`; gesture gaps come from `[motion]` scaled by the
+`[behavior]` dials, as in the app (`expressiveness` 60, so 6 s and 10 s). An optional `doa` key
+on a line is accepted and ignored until Task 4. New `scripts/replay_session.py <session.jsonl>`
+prints the report as JSON. It uses `config/brain.toml` and the persona that file names,
+`config/persona.yaml`, falling back to `config/persona.example.yaml` when that gitignored file
+is absent; it says which on stderr. The "before" row above used `config/persona.yaml` (present
+in the main checkout); the tests use `config/persona.example.yaml` so they run without it.
+
+How the fields are counted, where the plan left it open:
+- `gestures` and `mood_counts` are the items the Choreographer emitted (a subclass records the
+  mood of each); tracking toggles and gaze looks are not gestures.
+- Tracking is followed from the `head_tracking` items Attention emits, not from `BrainState`, so
+  Task 3 can swap the policy without touching the metric. `tracking_on_share` is time with
+  tracking on over the span from the first to the last line; `longest_tracking_s` is the longest
+  unbroken stretch.
+- `gaze_moves` counts `move_head` items from the attention path only. Tracking toggles are not
+  moves. Before Task 3 it is 0, since the current policy sends no looks.
+- `max_gestures_in_any_60s` counts gestures whose times lie less than 60 s apart.
+
+Not modelled, so the replay differs from the live night in these ways: no speaker roles (none
+in the log), no mute or Deep Night, no reply (so the follow-up window never takes its one
+extension from a reply), and no revision rewind (each logged revision of an utterance is a turn
+of its own). With those, the replayed gate agrees with the logged decision on 1437 of 1438
+lines; the one miss is line 21, ADDRESSED live and IGNORE in replay.
+
+Fixture `tests/fixtures/session_20261126_sample.jsonl`: the session log read in order, each
+line's text passed through `summariser.scrub_players` with the main checkout's
+`config/players.txt` (11 names), keeping `ts` and `text` only, until 300 lines were kept.
+`scrub_players` drops a whole line that names a player rather than cutting the name out, so 2
+of the first 302 lines were dropped and the fixture covers source lines 1 to 302 (about 19.5
+min). No player name is left in it. The one-off script that built it is not in the repo.
+
+Numbers (full session, the "before" row above): 1438 lines, 10 addressed, 12 gestures (4.21 an
+hour; alarmed 5, amused 5, sad 1, cheer 1), tracking on for the whole 10,255 s (share 1.0), 0
+gaze moves, at most 2 gestures in any 60 s. The sample fixture gives 300 lines, 5 addressed, 1
+gesture (alarmed), tracking share 1.0.
+
+The plan expected about 34 gestures. That figure is every `gesture mood=` line in the run's
+`brain.log`, which covers the whole run: it includes the earlier 193-line session
+`20261126-185453-dfb45e`, and in this session 24 of the 30 gesture lines come straight after
+"revision of the previous utterance: preface state put back", that is, a gesture sent again on
+a revised utterance after speech-to-speech dropped the first response. The replay counts such a
+gesture once, which is closer to what the robot played. The live log also shows 11 ADDRESSED
+turns for this session against the replay's 10 (the line 21 miss above).
+
+Tests added in `tests/test_replay.py`: `test_replay_counts_gestures_and_tracking` (6 hand-made
+lines with known rule hits and a gap-blocked one; asserts the whole report),
+`test_replay_gesture_window_counts_only_within_60s`, `test_replay_baseline_on_sample`, and
+`test_cli_prints_the_report_as_json`. The window test and the CLI test go beyond the plan's two.
 
 <!-- end of preflight section -->
 
