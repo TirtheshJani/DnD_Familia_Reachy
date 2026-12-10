@@ -536,3 +536,96 @@ def test_create_app_timestamps_the_brain_log(env, monkeypatch):
     other.extensions["close"]()
     assert [kw.get("format") for kw in seen] == [app_mod.LOG_FORMAT]
     assert seen[0]["datefmt"] == app_mod.LOG_DATEFMT
+
+
+# --- Task 12: Rocky speaks like a creature (deviation P42) ---
+
+def _spoken(resp) -> str:
+    out = []
+    for line in resp.get_data(as_text=True).splitlines():
+        if line.startswith("data: "):
+            ev = json.loads(line[6:])
+            if ev["type"] == "response.output_text.delta":
+                out.append(ev["delta"])
+    return "".join(out)
+
+
+def _reply(deltas: list[str]) -> list[dict]:
+    """A llama text stream: the deltas, then the message item, then completion."""
+    text = "".join(deltas)
+    message = {"id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
+               "content": [{"type": "output_text", "text": text}]}
+    return ([{"type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "delta": d}
+             for d in deltas]
+            + [{"type": "response.output_item.done", "output_index": 0, "item": message},
+               {"type": "response.completed", "response": {"id": "r", "output": [message]}}])
+
+
+def _message_texts(resp) -> list[str]:
+    out = []
+    for line in resp.get_data(as_text=True).splitlines():
+        if line.startswith("data: "):
+            ev = json.loads(line[6:])
+            item = ev.get("item") or {}
+            if ev["type"] == "response.output_item.done" and item.get("type") == "message":
+                out.append("".join(p.get("text", "") for p in item["content"]))
+    return out
+
+
+def test_clean_spoken_strips_stage_directions():
+    """The two replies Rocky spoke aloud on 2026-11-26 (s2s.log, 19:05:48 and 19:13:31)."""
+    from familiar_brain.responses_api import clean_spoken
+
+    assert clean_spoken("(Rocky remains motionless, observing the sudden surge in vocal volume\n"
+                        "and kinetic energy.)") == ""
+    assert clean_spoken("Telepathically, I signal my readiness, Brokk.") == "I signal my readiness, Brokk."
+    assert clean_spoken("*whirs softly* A twelve, Brokk.") == "A twelve, Brokk."
+    assert clean_spoken("A twelve (the gears click), Brokk.") == "A twelve, Brokk."
+    assert clean_spoken("A twelve. (I settle back") == "A twelve."
+    assert clean_spoken("I am ready.") == "I am ready."
+
+
+def test_clean_spoken_handles_split_delta(env):
+    """llama streams a few characters at a time, so a parenthesis opens in one delta and
+    closes in a later one, and "Telepathically," arrives in pieces."""
+    client, fake, _tmp, app = env
+    client.post("/api/session/start")
+    fake.responses_events.append(_reply(["(Und", "erstudy tilts", " its head", ".) ", "I am", " ready", "."]))
+    resp = _turn(client, [_msg("user", "Understudy, are you ready?")])
+    assert _spoken(resp) == "I am ready."
+    assert _message_texts(resp) == ["I am ready."]
+
+    fake.responses_events.append(_reply(["Tele", "path", "ically, I", " signal my", " readiness, Brokk."]))
+    resp = _turn(client, [_msg("user", "Understudy, signal Brokk")])
+    assert _spoken(resp) == "I signal my readiness, Brokk."
+
+
+def test_stage_direction_only_reply_is_spoken_as_nothing(env):
+    client, fake, _tmp, app = env
+    client.post("/api/session/start")
+    fake.responses_events.append(_reply(["(Understudy remains", " motionless, observing.)"]))
+    resp = _turn(client, [_msg("user", "Understudy, what now?")])
+    assert "response.output_text.delta" not in _types(resp)
+    assert _message_texts(resp) == []
+    assert _types(resp)[-1] == "response.completed"
+    assert app.extensions["brain_state"].last_spoke_at is None
+
+
+def test_roll_request_offers_roll_tool(env):
+    """2026-11-26: "Rocky, can you roll the dice?" got talk, not a roll. The request that
+    reaches llama must offer the roll tool and carry the rule to use it."""
+    client, fake, tmp, _app = env
+    example = Path(__file__).parent.parent / "config" / "persona.example.yaml"
+    cfg_path = tmp / "brain_rocky.toml"
+    text = (tmp / "brain.toml").read_text()
+    cfg_path.write_text(text.replace((tmp / "persona.yaml").as_posix(), example.as_posix()))
+    rocky_app = create_app(cfg_path)
+    rocky_app.config["TESTING"] = True
+    try:
+        _turn(rocky_app.test_client(), [_msg("user", "Rocky, can you roll the dice?")])
+        body = [r for r in fake.requests if r["path"].endswith("/responses")][-1]["body"]
+        assert "roll" in {t["name"] for t in body["tools"]}
+        assert ("When asked to roll, call the roll tool and then say the result in one short "
+                "sentence.") in body["instructions"]
+    finally:
+        rocky_app.extensions["close"]()

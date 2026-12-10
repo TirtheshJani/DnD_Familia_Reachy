@@ -9,7 +9,7 @@ expression can be judged against the real night (plan of 2026-12-09, Task 1).
 
 What it does not model: speaker ID (no roles in the log), the LLM classifiers (never
 called here; the gate classifier and the reaction call are both off in config/brain.toml),
-mute and Deep Night, the
+the embedding mood match unless a reaction classifier is passed in, mute and Deep Night, the
 reply itself (so the follow-up window never takes its one extension from a reply), and
 the revision rewind (each logged revision is a turn of its own).
 """
@@ -25,7 +25,7 @@ from familiar_brain.behavior import BehaviorSettings
 from familiar_brain.config import Config
 from familiar_brain.gate import Decision, Gate
 from familiar_brain.gaze import GazeDirector
-from familiar_brain.motion import Choreographer
+from familiar_brain.motion import Choreographer, MoodClassifier
 from familiar_brain.persona import Persona
 from familiar_brain.state import BrainState
 
@@ -77,7 +77,9 @@ def _max_in_window(times: list[float], window_s: float) -> int:
     return best
 
 
-def replay(lines: Iterable[dict], *, cfg: Config, persona: Persona) -> ReplayReport:
+def replay(lines: Iterable[dict], *, cfg: Config, persona: Persona,
+           reaction_classifier: MoodClassifier | None = None) -> ReplayReport:
+    """reaction_classifier, if given, is the Choreographer's (a mood_match.MoodMatcher, say)."""
     clock = _Clock()
     state = BrainState()
     gate = Gate(state=state, name=persona.name, aliases=persona.aliases,
@@ -86,7 +88,7 @@ def replay(lines: Iterable[dict], *, cfg: Config, persona: Persona) -> ReplayRep
     behavior = BehaviorSettings(None, defaults=asdict(cfg.behavior))
     choreo = _RecordingChoreographer(
         persona, min_gap_s=cfg.motion.min_gesture_gap_s, reaction_gap_s=cfg.motion.reaction_gap_s,
-        clock=clock, behavior_provider=behavior.snapshot,
+        clock=clock, reaction_classifier=reaction_classifier, behavior_provider=behavior.snapshot,
     )
     attention = Attention(state=state, director=GazeDirector(cfg.gaze, clock, random.Random(GAZE_SEED))
                           if cfg.gaze.enabled else None)

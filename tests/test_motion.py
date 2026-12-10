@@ -43,8 +43,15 @@ def test_table_mood_rules():
     assert table_mood("they're down") == "scared" and table_mood("the drawbridge is down") is None
 
 
+def test_critical_role_the_show_is_not_a_crit():
+    """Replay of 2026-11-26: "what's that critical role thing on Prime?" grinned as a crit."""
+    assert table_mood("Have you all seen uh what's that D critical role thing on Prime?") is None
+    assert table_mood("I watch Critical Role every week.") is None
+    assert table_mood("Critical hit!") == "amused" and table_mood("That's a crit!") == "amused"
+
+
 def test_reaction_moods_are_the_narration_reactions_and_cheer():
-    assert REACTION_MOODS == ("amused", "cheer", "alarmed", "sad", "scared")
+    assert REACTION_MOODS == ("amused", "cheer", "alarmed", "sad", "scared", "curious", "joyful", "angry")
 
 
 def test_addressed_mood_rules_say_none_when_nothing_matches():

@@ -2,14 +2,18 @@ import json
 from dataclasses import fields, replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from familiar_brain.config import load_config
+from familiar_brain.mood_match import MoodMatcher, load_prototypes
 from familiar_brain.persona import load_persona
 from familiar_brain.replay import ReplayReport, replay
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = Path(__file__).parent / "fixtures" / "session_20261126_sample.jsonl"
+# bge-small vectors for every sample line and prototype, from scripts/embed_replay_fixture.py.
+SAMPLE_BGE = Path(__file__).parent / "fixtures" / "session_20261126_sample_bge.npz"
 
 
 @pytest.fixture
@@ -95,3 +99,78 @@ def test_cli_prints_the_report_as_json(capsys):
     assert replay_session.main([str(SAMPLE)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["lines"] == 300 and "mood_counts" in out
+
+
+def test_replay_passes_lines_to_a_reaction_classifier(cfg, persona):
+    """Optional: with a reaction classifier, a long table line with no rule hit can react.
+    Without one (the default) the same lines give no gesture, as before."""
+    lines = [
+        {"ts": 0.0, "text": "The old captain is dead and buried at sea."},
+        {"ts": 100.0, "text": "okay"},
+    ]
+    asked: list[str] = []
+
+    def classifier(text: str) -> str:
+        asked.append(text)
+        return "sad"
+
+    assert replay(lines, cfg=cfg, persona=persona).gestures == 0
+    report = replay(lines, cfg=cfg, persona=persona, reaction_classifier=classifier)
+    assert asked == ["The old captain is dead and buried at sea."]
+    assert report.mood_counts == {"sad": 1}
+
+
+def test_cli_reaction_embed_flag_uses_the_mood_matcher(cfg, capsys, monkeypatch):
+    from scripts import replay_session
+
+    built: list[tuple[float, float]] = []
+
+    class FakeMatcher:
+        def __init__(self, embed, prototypes, *, threshold, margin):
+            built.append((threshold, margin))
+            assert set(prototypes) >= {"sad", "amused"}
+
+        def __call__(self, text: str) -> str:
+            return "none"
+
+    monkeypatch.setattr(replay_session, "MoodMatcher", FakeMatcher)
+    monkeypatch.setattr(replay_session, "BgeEmbedder", lambda: None)
+    assert replay_session.main([str(SAMPLE), "--reaction-embed"]) == 0
+    assert built == [(cfg.motion.reaction_threshold, cfg.motion.reaction_margin)]
+    assert json.loads(capsys.readouterr().out)["lines"] == 300
+
+
+def _stored_bge():
+    """The app's embedder, read from the stored vectors: same answers, no model load."""
+    data = np.load(SAMPLE_BGE)
+    table = dict(zip(data["texts"].tolist(), data["vectors"].astype(float)))
+
+    def embed(texts: list[str]) -> np.ndarray:
+        missing = [t for t in texts if t not in table]
+        if missing:
+            raise KeyError(f"no stored vector for {missing[0]!r}; "
+                           "rerun scripts/embed_replay_fixture.py")
+        return np.stack([table[t] for t in texts])
+
+    return embed
+
+
+def test_stored_vectors_cover_the_sample_and_the_prototypes():
+    from scripts.embed_replay_fixture import PROTOTYPES, collect_texts
+
+    stored = set(np.load(SAMPLE_BGE)["texts"].tolist())
+    missing = [t for t in collect_texts(SAMPLE, PROTOTYPES) if t not in stored]
+    assert not missing, f"rerun scripts/embed_replay_fixture.py; first missing {missing[0]!r}"
+
+
+def test_replay_liveliness_targets(cfg, persona):
+    """The sample replayed as the app runs it (brain.toml gaps, keyword rules, embedding
+    mood match): about one reaction a minute, no single mood dominating, no burst."""
+    lines = [json.loads(line) for line in SAMPLE.read_text(encoding="utf-8").splitlines()]
+    matcher = MoodMatcher(_stored_bge(), load_prototypes(ROOT / cfg.motion.mood_prototypes),
+                          threshold=cfg.motion.reaction_threshold,
+                          margin=cfg.motion.reaction_margin)
+    report = replay(lines, cfg=cfg, persona=persona, reaction_classifier=matcher)
+    assert 40.0 <= report.gestures_per_hour <= 90.0, report
+    assert max(report.mood_counts.values()) <= 0.45 * report.gestures, report.mood_counts
+    assert report.max_gestures_in_any_60s <= 4, report

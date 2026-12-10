@@ -30,11 +30,21 @@ embedder = "bge"
 
 [motion]
 min_gesture_gap_s = 6
-# Was 15 while every reaction cost a call on the classify slot. Most now come from the
-# keyword rules in motion.py, which cost nothing, so the table gets a look more often.
-reaction_gap_s = 10
+# Tuned on the replay of 2026-11-26 (deviation P41): with the embedding mood match firing
+# about one reaction a minute, 20 s between reactions keeps a busy stretch to at most 3
+# gestures a minute. Was 10 while nearly every reaction came from the keyword rules.
+reaction_gap_s = 20
 mode_timeout_s = 300
 llm_reaction = false
+# Table reactions from the embedding mood match as well as the keyword rules; no LLM call.
+# The "none" examples in the prototypes do most of the filtering, so the threshold and
+# margin sit low (P41); they were 0.72 and 0.04 when the match had no "none" examples.
+reaction = "embed"
+# 0.61 after the merge (P43): with Task 9's acknowledgement nod on addressed lines, 0.60
+# put the sample fixture at 92 gestures an hour, over the 90 ceiling.
+reaction_threshold = 0.61
+reaction_margin = 0.01
+mood_prototypes = "config/mood_prototypes.yaml"
 
 [speakers]
 enabled = true

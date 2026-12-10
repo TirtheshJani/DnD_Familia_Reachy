@@ -44,6 +44,7 @@ from familiar_brain.knowledge import build_context
 from familiar_brain.lexicon import Lexicon
 from familiar_brain.live_index import LiveIndexer
 from familiar_brain.llm import REACTION_INSTRUCTION, LLMClient
+from familiar_brain.mood_match import MoodMatcher, load_prototypes
 from familiar_brain.motion import (
     REACTION_MOODS,
     Choreographer,
@@ -60,6 +61,7 @@ from familiar_brain.responses_api import (
     SILENT_LOOK_ARGS,
     attached_jpeg,
     call_item,
+    clean_spoken_frames,
     continuation_kind,
     empty_response_events,
     idle_items,
@@ -300,6 +302,18 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                     keep=learner.busy())
     upstream = Upstream(base_url=cfg.upstream.base_url, generate_slot=cfg.upstream.generate_slot,
                         brain_tool_names={s["name"] for s in tools.specs()})
+    # [motion] reaction = "embed": reactions from the embedding mood match, on the
+    # embedder the store already holds loaded, with no LLM call (plan of 2026-12-09, Task 10).
+    if cfg.motion.reaction == "embed":
+        reaction_classifier = MoodMatcher(
+            lambda texts: np.asarray(store.embedder.embed(texts)),
+            load_prototypes(cfg.motion.mood_prototypes),
+            threshold=cfg.motion.reaction_threshold, margin=cfg.motion.reaction_margin,
+        )
+    elif cfg.motion.llm_reaction:
+        reaction_classifier = (lambda t: llm.mood(t, moods=REACTION_MOODS + ("none",), prompt=REACTION_INSTRUCTION))
+    else:
+        reaction_classifier = None
     # No mood call on addressed turns: it ran ahead of the first word, and live on
     # 2026-09-16 it timed out on 11 of 11 addressed turns under GPU contention, always
     # falling back to attentive, the emotion that played over Rocky's speech. The keyword
@@ -308,8 +322,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
         persona, min_gap_s=cfg.motion.min_gesture_gap_s, reaction_gap_s=cfg.motion.reaction_gap_s,
         clock=time.time,
         mood_classifier=None,
-        reaction_classifier=(lambda t: llm.mood(t, moods=REACTION_MOODS + ("none",), prompt=REACTION_INSTRUCTION))
-        if cfg.motion.llm_reaction else None,
+        reaction_classifier=reaction_classifier,
         behavior_provider=behavior.snapshot,
     )
     # [gaze] off keeps the old always-on tracking (attention.py).
@@ -920,7 +933,9 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                 # (docs/protocol-notes.md 2).
                 for ev in item_events(preface):
                     yield sse(ev)
-                for frame in upstream.stream(outgoing, must_speak=True):
+                # Stage directions are dropped before text-to-speech hears them, so a
+                # reply that was nothing else counts as not spoken (deviation P42).
+                for frame in clean_spoken_frames(upstream.stream(outgoing, must_speak=True)):
                     if "response.output_text.delta" in frame:
                         spoke = True
                         timer.mark_once("first_token")
