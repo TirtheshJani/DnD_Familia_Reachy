@@ -23,6 +23,7 @@ from tests.e2e.test_tier1_happy_paths import (
     _run_sdk_probe,
     _setup_start_all_stubs,
     _start_all_cmd,
+    _start_all_repo,
 )
 
 pytestmark = [pytest.mark.e2e, pytest.mark.t4]
@@ -41,7 +42,7 @@ def test_t4_01_one_click_preflight_startup_probe_and_fake_robot_connect(e2e_stac
         env, trace_file = _setup_start_all_stubs(tmp_path, s2s_lifetime_s=0.8)
         subprocess.run(
             _start_all_cmd("--skip-robot", "--auto-session"),
-            cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=15,
+            cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=15,
         )
         assert "/api/session/start" in trace_file.read_text(encoding="utf-8")
     probe = _run_sdk_probe(f"{e2e_stack.brain_url}/v1", tmp_path)

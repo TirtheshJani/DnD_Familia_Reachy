@@ -25,6 +25,7 @@ from tests.e2e.test_tier1_happy_paths import (
     _run_sdk_probe,
     _setup_start_all_stubs,
     _start_all_cmd,
+    _start_all_repo,
 )
 
 pytestmark = [pytest.mark.e2e, pytest.mark.t3]
@@ -275,7 +276,7 @@ def test_t3_18_f1_f16_start_all_launches_audio_tap_ahead_of_s2s_when_enabled(tmp
     env, trace_file = _setup_start_all_stubs(tmp_path, s2s_lifetime_s=0.8)
     subprocess.run(
         _start_all_cmd("--skip-robot"),
-        cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=15,
+        cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=15,
     )
     assert trace_file.exists() and "s2s:" in trace_file.read_text(encoding="utf-8")
     txt = (REPO_ROOT / "scripts" / "start_all.sh").read_text(encoding="utf-8")
@@ -288,7 +289,7 @@ def test_t3_19_f1_f6_start_all_no_audio_tap_and_sdk_probe_pass(e2e_stack: StackH
         env, trace_file = _setup_start_all_stubs(tmp_path, s2s_lifetime_s=0.8)
         subprocess.run(
             _start_all_cmd("--skip-robot", "--no-audio-tap"),
-            cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=15,
+            cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=15,
         )
         trace = trace_file.read_text(encoding="utf-8")
         assert "audio_tap" not in trace
