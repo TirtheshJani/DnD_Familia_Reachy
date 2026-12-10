@@ -235,6 +235,7 @@ def test_robot_reconnect_loopback_success_and_failure_updates_api_state(ui_env, 
     assert ok_data["host"] == "127.0.0.1"
     assert calls[0]["fallback_host"] is None
     assert calls[0]["allow_fallback"] is False
+    assert calls[0]["force_restart"] is True
 
     state = client.get("/api/state").get_json()
     assert state["robot"]["backend_connected"] is True

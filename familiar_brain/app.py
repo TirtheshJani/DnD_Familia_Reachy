@@ -1395,6 +1395,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             allow_fallback=False,
             timeout_s=timeout_s,
             verify_timeout_s=verify_timeout_s,
+            # The Reconnect button exists to unstick an app that may still report connected.
+            force_restart=True,
             session=robot_http,
         )
         connected = bool(res.get("backend_connected"))
