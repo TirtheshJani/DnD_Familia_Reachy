@@ -193,10 +193,20 @@ def windows(texts: list[str], cap: int = WINDOW_CHARS) -> list[str]:
     return out
 
 
+# Chat-template and tool-call markup: Gemma 4 turn and tool tokens ("<|turn>", "<|tool_call>",
+# "<tool_call|>", the '<|"|>' string quote), the older "<start_of_turn>" and "<end_of_turn>",
+# and a bare call ("call:roll", "roll{expression:"). None of it belongs in a summary. It came
+# back when a summary shared a llama-server slot with a streamed tool-calling turn
+# (reproduced 2026-12-10): campaign-memory.md held '## Story so roll{expression:<|"|>1d20...'.
+_MARKUP = re.compile(r"<\||\|>|</?(?:start|end)_of_turn>|\bcall:[A-Za-z_]|\b[A-Za-z_]+\{[A-Za-z_]+:")
+
+
 def ask(llm, prompt: str, content: str, *, players: list[str], what: str, max_tokens: int = 1200,
         stop: Callable[[], bool] | None = None) -> str:
     """One memory-writing call, scrubbed. An empty reply is a failure like a timeout: an
-    empty file would mark the session learnt and catch-up would never offer it again.
+    empty file would mark the session learnt and catch-up would never offer it again. So is
+    a reply carrying chat-template or tool-call markup (_MARKUP): it is another turn's
+    output, not a summary.
 
     `stop` is asked first and raises Paused if a session has started: a long session is
     several calls, each up to 1200 tokens on the GPU the table's replies wait for."""
@@ -206,6 +216,8 @@ def ask(llm, prompt: str, content: str, *, players: list[str], what: str, max_to
                       max_tokens=max_tokens)
     if not md or not md.strip():
         raise ValueError(f"the model returned nothing for {what}")
+    if _MARKUP.search(md):
+        raise ValueError(f"the model returned chat-template or tool-call markup for {what}, not a summary")
     md, dropped = scrub_players(md, players=players)
     if dropped:
         log.warning("summariser dropped %d line(s) naming players from %s", dropped, what)

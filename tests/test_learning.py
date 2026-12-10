@@ -10,6 +10,7 @@ from pathlib import Path
 import requests
 
 from familiar_brain import cli, indexing
+from familiar_brain.campaign import CAMPAIGN_PROMPT
 from familiar_brain.learning import Learner, learn_all, unsummarised
 from familiar_brain.retrieval import Store
 from familiar_brain.summariser import apply_retention
@@ -17,6 +18,8 @@ from tests.fakes.embedder import FakeEmbedder
 from tests.fakes.llm_server import FakeLLM as FakeLLMServer
 
 SUMMARY = "## Scenes\n- The cistern\n## NPCs met\n- The barkeep\n"
+# What a campaign merge replies: the merge refuses a memory with no Story so far section.
+MEMORY = "## Story so far\n- The party went down into the cistern\n"
 
 
 class FakeLLM:
@@ -31,7 +34,7 @@ class FakeLLM:
             self.on_call()
         if self.fail:
             raise self.fail
-        return SUMMARY
+        return MEMORY if messages[0]["content"] == CAMPAIGN_PROMPT else SUMMARY
 
 
 def _raw(d: Path, sid: str, text: str = "The cistern is dark.", age_days: float = 0) -> Path:
@@ -101,6 +104,22 @@ def test_a_failed_summary_keeps_the_raw_log_for_the_next_catch_up(tmp_path):
     assert raw.exists() and not raw.with_suffix(".summary.md").exists()
     assert unsummarised(tmp_path / "sessions") == [raw]
 
+
+
+def test_a_summary_crossed_with_a_live_tool_call_keeps_the_raw_log_unlearnt(tmp_path):
+    """A summary that shared a llama-server slot with a tool-calling turn came back as
+    tool-call markup (2026-12-10). It is refused like a timeout: nothing written."""
+    class CrossTalkLLM(FakeLLM):
+        def complete(self, messages, max_tokens=1200):
+            self.calls += 1
+            return '## Story so roll{expression:<|"|>1d20<|"|>}<tool_call|>'
+
+    raw = _raw(tmp_path / "sessions", "s1")
+    lr, store, _ = _learner(tmp_path, CrossTalkLLM())
+    lr.catch_up()
+    assert raw.exists() and not raw.with_suffix(".summary.md").exists()
+    assert unsummarised(tmp_path / "sessions") == [raw]
+    assert not (tmp_path / "sessions" / "campaign-memory.md").exists()
 
 def test_a_purged_session_still_queued_is_skipped(tmp_path):
     raw = _raw(tmp_path / "sessions", "s1")
@@ -181,7 +200,7 @@ def test_learn_all_with_nothing_to_learn_says_so(tmp_path):
 def test_cli_learn_runs_against_the_configured_model(tmp_path, monkeypatch, capsys):
     fake = FakeLLMServer()
     try:
-        fake.chat_replies.append(SUMMARY)
+        fake.chat_replies.extend([SUMMARY, MEMORY])
         _raw(tmp_path / "sessions", "s1")
         store = Store(tmp_path / "k.db", embedder=FakeEmbedder())
         monkeypatch.setattr(indexing, "open_store", lambda cfg: store)
