@@ -327,26 +327,48 @@ def _unstar(text: str) -> str:
     return "".join(out)
 
 
+# A "(" that cannot open a stage direction is masked to this before parentheses pair, so
+# it never pairs with a later ")" and the streamed text cleans the same as the whole reply.
+_LITERAL = ""
+
+
+def _mask_literal_parens(text: str, *, final: bool) -> str:
+    """Each "(" that is literal as _LITERAL, same length. It is literal when it follows ":"
+    or ";" (an emoticon) or is followed by a space; a word after it starts a direction
+    ("(I settle back"). A "(" at the very end is undecided while streaming, so it stays and
+    holds the text there, and literal at the end of the reply. Only its neighbours decide,
+    so a later delta never changes the verdict."""
+    chars = list(text)
+    for i, ch in enumerate(chars):
+        if ch != "(":
+            continue
+        after = text[i + 1] if i + 1 < len(text) else None
+        if (i and text[i - 1] in ":;") or (after is not None and after.isspace()) or (after is None and final):
+            chars[i] = _LITERAL
+    return "".join(chars)
+
+
 def clean_spoken(text: str) -> str:
     """The words of a reply that are meant to be heard: parenthesised stage directions
-    dropped (nested ones too, and an unclosed one to the end of the text), asterisk spans
+    dropped (nested ones too, and an unclosed one that opens a direction, see
+    _mask_literal_parens, to the end of the text), asterisk spans
     of more than MAX_EMPHASIS_WORDS words dropped and shorter ones unwrapped, and a
     leading "Telepathically," dropped. "" when nothing is left."""
-    text = _blank_parens(text)
+    text = _blank_parens(_mask_literal_parens(text, final=True))
     open_paren = text.find("(")
     if open_paren >= 0:
         text = text[:open_paren]
-    text = _TELEPATHIC.sub("", _unstar(text).replace(_GAP, " "))
+    text = _TELEPATHIC.sub("", _unstar(text).replace(_GAP, " ").replace(_LITERAL, "("))
     text = _SPACE_BEFORE_PUNCT.sub(r"\1", text)
     return _SPACES.sub(" ", text).strip()
 
 
 def _safe_end(text: str) -> int:
     """How much of the streamed text clean_spoken can already clean for good: up to the
-    first unclosed "(", an asterisk span still open, or an asterisk run with nothing
+    first unclosed "(" that opens a direction, an asterisk span still open, or an asterisk run with nothing
     settled after it (the next character, or whether that "(" closes, decides what it
     does). Runs pair by the same rules as in _unstar."""
-    blanked = _blank_parens(text)
+    blanked = _blank_parens(_mask_literal_parens(text, final=False))
     end = blanked.find("(")
     blanked = blanked if end < 0 else blanked[:end]
     opener = None

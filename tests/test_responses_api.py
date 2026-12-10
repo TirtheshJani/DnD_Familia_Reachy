@@ -302,6 +302,25 @@ def test_streamed_reply_matches_clean_spoken():
             assert _streamed(text, step) == clean_spoken(text), (text, step)
 
 
+def test_an_unclosed_paren_cuts_only_when_it_opens_a_direction():
+    """An unclosed '(' drops the rest only when a word follows it, as in a stage direction
+    cut off at the end ("(I settle back"). An emoticon ':(' or ';(' and a '(' followed by a
+    space or by nothing are literal, so the words after them are still spoken."""
+    from familiar_brain.responses_api import clean_spoken
+
+    assert clean_spoken("A twelve. (I settle back") == "A twelve."
+    assert clean_spoken("Hmm :( that hurts. Run!") == "Hmm:( that hurts. Run!"
+    assert clean_spoken("Oh ;( no. Run!") == "Oh;( no. Run!"
+    assert clean_spoken("Roll a 3 ( or higher. Run!") == "Roll a 3 ( or higher. Run!"
+    assert clean_spoken("Run! (") == "Run! ("
+    for text in ("Hmm :( that hurts. Run!", "Roll a 3 ( or higher. Run!", "Run! (",
+                 "A twelve. (I settle back", "Hmm :( sad (sighs) okay.",
+                 # A literal "(" never pairs with a later ")" (found by fuzzing).
+                 "Hmm :( that hurts ) okay.", ";(;:())", "Roll ( or not ) now."):
+        for step in (1, 3, 7):
+            assert _streamed(text, step) == clean_spoken(text), (text, step)
+
+
 def test_star_inside_an_open_parenthesis_holds_nothing_extra():
     """An unpaired '*' inside a parenthesis that later closes must not hold the rest."""
     from familiar_brain.responses_api import SpokenFilter
