@@ -15,6 +15,16 @@ up with its brain request. The first token comes from, in order: run_s2s.py's "L
 text delta" line (s2s's own clock), the brain's first_token_ms, or, for logs older than
 both, the first chunk s2s's LLM handler emitted (a sentence or a tool call, so later
 than the first token).
+
+The request, first-token and "Response done" lines carry no turn id, and table talk can
+start the next VAD turn before they are logged, so they are paired by order, not by the
+turn named last. s2s's LLM handler sends one request per final transcript, one at a time:
+a turn's request is the first pipeline POST after its last "Transcription completed" and
+before the next one (a transcript flushed before its request has none), and a first-delta
+or chunk line belongs to the latest request. "Response done" comes after the reply's TTS,
+possibly after the next request has gone out, so it goes to the oldest request still open;
+"LLM generation cancelled" and "Ignoring stale response_generation_done" close the latest
+request without one, and table talk cancelling the reply closes every open request.
 """
 from __future__ import annotations
 
@@ -22,6 +32,7 @@ import argparse
 import json
 import re
 import sys
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
@@ -37,10 +48,17 @@ TURN = re.compile(r"\bturn=(turn_\d+)\b")
 SOFT_END = "Speech soft-ended"
 TRANSCRIBED = "Transcription completed"
 CANCELLED = "speech during pending response: cancelled"
-BRAIN_POST = re.compile(r"HTTP Request: POST \S+/v1/responses ")
+# s2s's pipeline threads tag their lines "[pipeline N]"; the untagged POSTs are other
+# clients in the process (the warm-up and the like), never a turn's request.
+BRAIN_POST = re.compile(r"\[pipeline \d+\] httpx - INFO - HTTP Request: POST \S+/v1/responses ")
 # speech_to_speech/baseHandler.py logs this at every LLMResponseChunk it emits.
 CHUNK = "ResponsesApiModelHandler: "
 DONE = re.compile(r"Response done \(status=\w+\)\D*input_tokens=(\d+)")
+# A request whose generation ends with one of these never gets a "Response done".
+GENERATION_DROPPED = ("LLM generation cancelled", "Ignoring stale response_generation_done")
+# Table talk cancelling the reply: every request still open gets no "Response done" (a
+# reply already playing logs its "Response done (status=cancelled)" just before this).
+REPLY_CANCELLED = re.compile(r"speech during (pending )?response: cancelled")
 BRAIN_LINE = re.compile(r"^(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}) (?P<json>\{.*\})\s*$")
 # How far apart the brain's and s2s's view of the same request may be (two processes, and
 # s2s runs in WSL with its own clock).
@@ -64,23 +82,68 @@ def parse_brain_records(lines: Iterable[str]) -> list[tuple[datetime, dict]]:
     return out
 
 
-def _segments(s2s_lines: Iterable[str]) -> list[tuple[str, list[tuple[datetime, str]]]]:
-    segs: list[tuple[str, list[tuple[datetime, str]]]] = []
+@dataclass
+class _Request:
+    ts: datetime
+    first_delta: datetime | None = None
+    first_chunk: datetime | None = None
+    done: datetime | None = None
+    input_tokens: int = 0
+    closed: bool = False
+
+
+@dataclass
+class _Transcript:
+    ts: datetime
+    request: _Request | None = None
+
+
+@dataclass
+class _Turn:
+    turn_id: str
+    lines: list[tuple[datetime, str]] = field(default_factory=list)
+    transcripts: list[_Transcript] = field(default_factory=list)
+
+
+def _parse(s2s_lines: Iterable[str]) -> list[_Turn]:
+    """Each VAD turn's own lines and transcripts, each transcript with its brain request."""
+    turns: list[_Turn] = []
+    requests: list[_Request] = []
+    waiting: _Transcript | None = None  # the last transcript, until its request or the next one
     for line in s2s_lines:
         m = S2S_TS.match(line)
         if not m:
             continue  # Live:, USER:, uvicorn access lines and other untimed output
         ts = datetime.strptime(m[1], "%Y-%m-%d %H:%M:%S,%f")
         turn = TURN.search(line)
-        if turn and (not segs or segs[-1][0] != turn[1]):
-            segs.append((turn[1], []))
-        if segs:
-            segs[-1][1].append((ts, line))
-    return segs
-
-
-def _first(lines: list[tuple[datetime, str]], after: datetime, pred) -> datetime | None:
-    return next((ts for ts, ln in lines if ts >= after and pred(ln)), None)
+        if turn and (not turns or turns[-1].turn_id != turn[1]):
+            turns.append(_Turn(turn[1]))
+        if turns:
+            turns[-1].lines.append((ts, line))
+        if TRANSCRIBED in line:
+            waiting = _Transcript(ts)
+            if turns:
+                turns[-1].transcripts.append(waiting)
+        elif BRAIN_POST.search(line):
+            requests.append(_Request(ts))
+            if waiting is not None:
+                waiting.request, waiting = requests[-1], None
+        elif not requests:
+            continue
+        elif FIRST_DELTA_RE.search(line):
+            requests[-1].first_delta = requests[-1].first_delta or ts
+        elif CHUNK in line:
+            requests[-1].first_chunk = requests[-1].first_chunk or ts
+        elif any(marker in line for marker in GENERATION_DROPPED):
+            requests[-1].closed = True
+        elif REPLY_CANCELLED.search(line):
+            for req in requests:
+                req.closed = True
+        elif done := DONE.search(line):
+            req = next((r for r in requests if not r.closed), None)
+            if req is not None:
+                req.done, req.input_tokens, req.closed = ts, int(done[1]), True
+    return turns
 
 
 def _iso(ts: datetime | None) -> str | None:
@@ -105,36 +168,33 @@ def latency_report(s2s_lines: Iterable[str], brain_lines: Iterable[str] = ()) ->
     brain = [(ts - timedelta(milliseconds=rec["total_ms"]), rec)
              for ts, rec in parse_brain_records(brain_lines) if rec["decision"] == "ADDRESSED"]
     turns = []
-    for turn_id, lines in _segments(s2s_lines):
-        soft_ends = [ts for ts, ln in lines if SOFT_END in ln]
-        transcribed = [ts for ts, ln in lines if TRANSCRIBED in ln]
-        if not soft_ends or not transcribed:
+    for t in _parse(s2s_lines):
+        soft_ends = [ts for ts, ln in t.lines if SOFT_END in ln]
+        if not soft_ends or not t.transcripts:
             continue
-        speech_end, final = soft_ends[0], transcribed[-1]
-        request = _first(lines, final, BRAIN_POST.search)
-        if request is None:
+        speech_end, final, req = soft_ends[0], t.transcripts[-1].ts, t.transcripts[-1].request
+        if req is None:
             continue
-        done_line = next(((ts, DONE.search(ln)) for ts, ln in lines if ts >= request and DONE.search(ln)), None)
-        done = done_line[0] if done_line else None
+        request, done = req.ts, req.done
         record = min(((abs((start - request).total_seconds()), start, rec) for start, rec in brain
                       if abs((start - request).total_seconds()) <= MATCH_TOLERANCE_S),
-                     key=lambda t: t[0], default=None)
-        if not ((done_line and int(done_line[1][1]) > 0) or record):
+                     key=lambda r: r[0], default=None)
+        if not (req.input_tokens > 0 or record):
             continue  # an ignored line: the brain answered without asking llama
-        first, source = _first(lines, request, FIRST_DELTA_RE.search), "s2s_delta"
+        first, source = req.first_delta, "s2s_delta"
         if first is None and record and "first_token_ms" in record[2]:
             first, source = record[1] + timedelta(milliseconds=record[2]["first_token_ms"]), "brain"
         if first is None:
-            first, source = _first(lines, request, lambda ln: CHUNK in ln), "s2s_chunk"
+            first, source = req.first_chunk, "s2s_chunk"
         turns.append({
-            "turn": turn_id,
+            "turn": t.turn_id,
             "speech_end": _iso(speech_end),
             "final_transcript": _iso(final),
             "brain_request": _iso(request),
             "first_token": _iso(first),
             "response_done": _iso(done),
             "first_token_source": source if first else None,
-            "cancellations": sum(1 for _ts, ln in lines if CANCELLED in ln),
+            "cancellations": sum(1 for _ts, ln in t.lines if CANCELLED in ln),
             "speech_end_to_first_token_s": _since(speech_end, first),
             "speech_end_to_done_s": _since(speech_end, done),
         })
