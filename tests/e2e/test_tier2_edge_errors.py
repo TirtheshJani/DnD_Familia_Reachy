@@ -29,6 +29,7 @@ from tests.e2e.test_tier1_happy_paths import (
     _run_sdk_probe,
     _setup_start_all_stubs,
     _start_all_cmd,
+    _start_all_repo,
 )
 
 pytestmark = [pytest.mark.e2e, pytest.mark.t2]
@@ -46,7 +47,7 @@ def test_t2_f01_1_start_all_exits_nonzero_when_llama_dies_immediately(tmp_path: 
     env["STARTUP_TIMEOUT_S"] = "2"
     proc = subprocess.run(
         _start_all_cmd("--skip-robot"),
-        cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=12,
+        cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=12,
     )
     assert proc.returncode != 0
 
@@ -59,7 +60,7 @@ def test_t2_f01_2_start_all_exits_nonzero_when_s2s_pool_never_ready(tmp_path: Pa
     env["STARTUP_TIMEOUT_S"] = "2"
     proc = subprocess.run(
         _start_all_cmd("--skip-robot"),
-        cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=12,
+        cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=12,
     )
     assert proc.returncode != 0
 
@@ -83,7 +84,7 @@ def test_t2_f01_4_skip_robot_env_var_bypasses_robot_connect(tmp_path: Path):
     env["SKIP_ROBOT"] = "1"
     proc = subprocess.run(
         _start_all_cmd(),
-        cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=12,
+        cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=12,
     )
     trace = trace_file.read_text(encoding="utf-8") if trace_file.exists() else ""
     assert "robot_connect.py" not in trace
@@ -98,7 +99,7 @@ def test_t2_f01_5_start_all_fails_when_robot_connect_fails(tmp_path: Path):
     env["SKIP_ROBOT"] = "0"
     proc = subprocess.run(
         _start_all_cmd(),
-        cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=12,
+        cwd=str(_start_all_repo(tmp_path)), env=env, capture_output=True, text=True, timeout=12,
     )
     assert proc.returncode != 0
 

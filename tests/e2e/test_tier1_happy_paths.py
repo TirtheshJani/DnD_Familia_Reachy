@@ -59,6 +59,18 @@ def _start_all_cmd(*args: str) -> list[str]:
     ]
 
 
+def _start_all_repo(tmp_path: Path) -> Path:
+    """A throwaway copy of scripts/ (and config/) to launch start_all.sh from. The script
+    cds to its own parent, so launching the real one from any cwd made a run dir in the
+    real data/logs, relinked data/*.log and pruned data/logs down to the newest 20 runs:
+    on 2026-12-10 that deleted the recorded 2026-11-26 runs (docs/deviations.md P43)."""
+    repo = tmp_path / "repo"
+    shutil.copytree(REPO_ROOT / "scripts", repo / "scripts",
+                    ignore=shutil.ignore_patterns("__pycache__"), dirs_exist_ok=True)
+    shutil.copytree(REPO_ROOT / "config", repo / "config", dirs_exist_ok=True)
+    return repo
+
+
 def _setup_start_all_stubs(
     tmp_path: Path,
     *,
@@ -311,7 +323,7 @@ def test_t1_f01_3_start_all_ordered_startup_and_readiness(tmp_path: Path):
     env, trace_file = _setup_start_all_stubs(tmp_path, s2s_lifetime_s=0.8)
     proc = subprocess.run(
         _start_all_cmd("--skip-robot"),
-        cwd=str(REPO_ROOT),
+        cwd=str(_start_all_repo(tmp_path)),
         env=env,
         capture_output=True,
         text=True,
@@ -331,7 +343,7 @@ def test_t1_f01_4_start_all_auto_session_calls_session_start(tmp_path: Path):
     env, trace_file = _setup_start_all_stubs(tmp_path, s2s_lifetime_s=0.8)
     subprocess.run(
         _start_all_cmd("--skip-robot", "--auto-session"),
-        cwd=str(REPO_ROOT),
+        cwd=str(_start_all_repo(tmp_path)),
         env=env,
         capture_output=True,
         text=True,
@@ -348,7 +360,7 @@ def test_t1_f01_5_start_all_clean_shutdown_on_sigterm(tmp_path: Path):
     env, trace_file = _setup_start_all_stubs(tmp_path, s2s_lifetime_s=20.0)
     proc = subprocess.Popen(
         _start_all_cmd("--skip-robot"),
-        cwd=str(REPO_ROOT),
+        cwd=str(_start_all_repo(tmp_path)),
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
