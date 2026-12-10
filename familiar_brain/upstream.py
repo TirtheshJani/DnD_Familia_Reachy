@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 import uuid
+from contextlib import contextmanager
 from typing import Iterator
 
 import requests
@@ -20,12 +21,17 @@ log = logging.getLogger("familiar.upstream")
 class Upstream:
     def __init__(self, *, base_url: str, generate_slot: int, brain_tool_names: set[str],
                  timeout_s: tuple[float, float] = (5, 15),
-                 reasoning_effort: str | None = "none"):
+                 reasoning_effort: str | None = "none", slot_wait_s: float = 3.0):
         self.base_url = base_url.rstrip("/")
         self.generate_slot = generate_slot
         self.brain_tool_names = brain_tool_names
         self.timeout_s = timeout_s
         self.reasoning_effort = reasoning_effort
+        # Two requests on one llama slot corrupt each other's output, so every post to
+        # generate_slot holds this until its response is consumed or closed. A plain Lock,
+        # not an RLock: an abandoned stream's generator may be closed on another thread.
+        self.slot_wait_s = slot_wait_s
+        self._slot_lock = threading.Lock()
         self._local = threading.local()
         self._sessions_lock = threading.Lock()
         self._sessions: list[requests.Session] = []
@@ -48,6 +54,20 @@ class Upstream:
                 sess.close()
             except Exception:
                 pass
+
+    @contextmanager
+    def _slot(self, what: str) -> Iterator[None]:
+        """Hold the live slot for one request. Waits at most slot_wait_s, then goes ahead
+        without it: a collision costs one garbled reply, a wait without end costs the turn."""
+        held = self._slot_lock.acquire(timeout=self.slot_wait_s)
+        if not held:
+            log.warning("llama slot %d still busy after %.1f s; sending the %s request anyway",
+                        self.generate_slot, self.slot_wait_s, what)
+        try:
+            yield
+        finally:
+            if held:
+                self._slot_lock.release()
 
     def _with_defaults(self, body: dict, *, stream: bool) -> dict:
         """Gemma 4 is a reasoning model. Left alone it spends the output budget on a
@@ -79,7 +99,8 @@ class Upstream:
         tools, so no brain-side tool round trip is attempted on this path.
         """
         body = self._with_defaults(copy.deepcopy(req), stream=False)
-        r = self._session().post(f"{self.base_url}/responses", json=body, timeout=(self.timeout_s[0], 60))
+        with self._slot("non-streamed"):
+            r = self._session().post(f"{self.base_url}/responses", json=body, timeout=(self.timeout_s[0], 60))
         r.raise_for_status()
         return r.json()
 
@@ -123,7 +144,8 @@ class Upstream:
             # no nested item, so the item-shaped check below cannot see them. Collect the
             # ids as the items are announced and suppress anything pointing at them.
             hidden_item_ids: set[str] = set()
-            with self._post(body) as resp:
+            # The slot is held for this round only; a brain tool below runs without it.
+            with self._slot("streamed"), self._post(body) as resp:
                 for ev in self._iter_events(resp):
                     etype = ev["type"]
                     item = ev.get("item") or {}

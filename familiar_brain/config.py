@@ -21,6 +21,9 @@ class Upstream:
     classify_slot: int
     classify_timeout_s: float
     classify_cooldown_s: float = 30.0
+    # How long a request waits for the live slot (generate_slot) while another holds it,
+    # before going ahead anyway (familiar_brain/upstream.py Upstream._slot).
+    slot_wait_s: float = 3.0
 
 
 @dataclass(frozen=True)

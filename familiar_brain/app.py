@@ -303,7 +303,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
     apply_retention(active_prof.sessions_dir, store=store, retention_days=cfg.knowledge.retention_days,
                     keep=learner.busy())
     upstream = Upstream(base_url=cfg.upstream.base_url, generate_slot=cfg.upstream.generate_slot,
-                        brain_tool_names={s["name"] for s in tools.specs()})
+                        brain_tool_names={s["name"] for s in tools.specs()},
+                        slot_wait_s=cfg.upstream.slot_wait_s)
     # [motion] reaction = "embed": reactions from the embedding mood match, on the
     # embedder the store already holds loaded, with no LLM call (plan of 2026-12-09, Task 10).
     if cfg.motion.reaction == "embed":
