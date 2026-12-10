@@ -93,3 +93,18 @@ def test_a_misspelt_motion_key_still_fails_loudly(tmp_path):
     p.write_text(MINIMAL + '\n[motion]\nreaction_gap = 30\n')
     with pytest.raises(TypeError):
         load_config(p)
+
+
+def test_gaze_section_loads_and_defaults_off_when_absent(tmp_path):
+    """No [gaze] section is a brain.toml from before the GazeDirector: the old always-on
+    tracking. The shipped config/brain.toml switches it on with the plan's defaults."""
+    p = tmp_path / "brain.toml"
+    p.write_text(MINIMAL)
+    assert load_config(p).gaze.enabled is False
+    p.write_text(MINIMAL + '\n[gaze]\nenabled = true\nmax_lock_s = 5\n')
+    g = load_config(p).gaze
+    assert g.enabled is True and g.max_lock_s == 5.0 and g.engage_s == 8.0
+    shipped = load_config(Path(__file__).resolve().parents[1] / "config" / "brain.toml").gaze
+    assert shipped.enabled is True
+    assert (shipped.engage_s, shipped.max_lock_s, shipped.look_away_s, shipped.speaker_glance_s,
+            shipped.min_hold_s, shipped.idle_shift_s, shipped.home) == (8.0, 6.0, 2.0, 4.0, 3.0, 20.0, "front")

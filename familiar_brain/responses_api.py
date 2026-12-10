@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import copy
 import json
 import time
@@ -13,6 +15,12 @@ GREETING_MARKER = "Start the conversation now"
 # speech-to-speech compacts history by asking the model for a JSON summary of a rendered
 # transcript (LLM/compaction_prompt.py COMPACTION_USER_TEMPLATE, 1.0.0).
 COMPACTION_MARKER = "--- CONVERSATION START ---"
+# The arguments of the camera call the brain adds itself to see who is at the table
+# (faces.py, plan of 2026-12-09 Task 5). The app's camera tool refuses an empty question
+# (tools/camera.py). speech-to-speech rewrites call ids (docs/protocol-notes.md 3) but keeps
+# the arguments, so these are how the frame that comes back is told apart from one Gemma
+# asked for.
+SILENT_LOOK_ARGS = {"question": "silent look: who is at the table"}
 
 
 def _text_of(content) -> str:
@@ -80,6 +88,68 @@ def continuation_kind(req: dict) -> str | None:
                  if isinstance(i, dict) and i.get("type") == "function_call"}
         return "sight" if names.get(last.get("call_id")) == CAMERA_TOOL else "echo"
     return None
+
+
+def _is_silent_look_call(item) -> bool:
+    if not (isinstance(item, dict) and item.get("type") == "function_call" and item.get("name") == CAMERA_TOOL):
+        return False
+    try:
+        return json.loads(item.get("arguments") or "{}") == SILENT_LOOK_ARGS
+    except (TypeError, ValueError):
+        return False
+
+
+def _image_only(item) -> bool:
+    if not (isinstance(item, dict) and item.get("role") == "user" and isinstance(item.get("content"), list)):
+        return False
+    kinds = {p.get("type") for p in item["content"] if isinstance(p, dict)}
+    return "input_image" in kinds and not kinds & {"input_text", "text"}
+
+
+def is_silent_look(req: dict) -> bool:
+    """True when the camera result this sight continuation carries answers the brain's own
+    silent look, not a camera call Gemma made."""
+    items = [i for i in req.get("input") or [] if isinstance(i, dict)]
+    output = next((i for i in reversed(items) if i.get("type") == "function_call_output"), None)
+    if output is None:
+        return False
+    return any(_is_silent_look_call(i) and i.get("call_id") == output.get("call_id") for i in items)
+
+
+def attached_jpeg(req: dict) -> bytes | None:
+    """The frame in the request's closing image-only user message, decoded, or None."""
+    items = req.get("input") or []
+    last = items[-1] if items else None
+    if not _image_only(last):
+        return None
+    for part in last["content"]:
+        url = part.get("image_url") if isinstance(part, dict) else None
+        if isinstance(url, str) and url.startswith("data:image/") and "," in url:
+            try:
+                return base64.b64decode(url.split(",", 1)[1], validate=True)
+            except (binascii.Error, ValueError):
+                return None
+    return None
+
+
+def without_silent_looks(items: list) -> list:
+    """The history without the brain's silent looks: each camera call, its result and the
+    frame right after it. Gemma never sees a frame it did not ask for."""
+    ids = {i.get("call_id") for i in items if _is_silent_look_call(i)} - {None}
+    kept: list = []
+    drop_frame = False
+    for item in items:
+        if _is_silent_look_call(item):
+            continue
+        if isinstance(item, dict) and item.get("type") == "function_call_output" and item.get("call_id") in ids:
+            drop_frame = True
+            continue
+        if drop_frame and _image_only(item):
+            drop_frame = False
+            continue
+        drop_frame = False
+        kept.append(item)
+    return kept
 
 
 def wants_stream(req: dict) -> bool:

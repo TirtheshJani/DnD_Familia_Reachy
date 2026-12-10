@@ -1,6 +1,7 @@
 """Replay a recorded session through the brain's turn logic, offline, and score it.
 
-Every line of a session log goes through the real Gate, Attention and Choreographer in
+Every line of a session log goes through the real Gate, Attention (with the GazeDirector
+when [gaze] is enabled) and Choreographer in
 the order the /v1/responses route runs them (app.py `responses` and `_preface`), with a
 fake clock that reads the line's own timestamp. Nothing is spoken and no robot is needed;
 the report counts the tool-call items the turn logic emitted, so a change to gaze or
@@ -15,6 +16,7 @@ the revision rewind (each logged revision is a turn of its own).
 from __future__ import annotations
 
 import json
+import random
 from dataclasses import asdict, dataclass
 from typing import Iterable
 
@@ -22,11 +24,13 @@ from familiar_brain.attention import Attention
 from familiar_brain.behavior import BehaviorSettings
 from familiar_brain.config import Config
 from familiar_brain.gate import Decision, Gate
+from familiar_brain.gaze import GazeDirector
 from familiar_brain.motion import Choreographer
 from familiar_brain.persona import Persona
 from familiar_brain.state import BrainState
 
 GESTURE_WINDOW_S = 60.0
+GAZE_SEED = 0  # the GazeDirector's idle picks, fixed so a replay is repeatable
 
 
 @dataclass
@@ -84,7 +88,8 @@ def replay(lines: Iterable[dict], *, cfg: Config, persona: Persona) -> ReplayRep
         persona, min_gap_s=cfg.motion.min_gesture_gap_s, reaction_gap_s=cfg.motion.reaction_gap_s,
         clock=clock, behavior_provider=behavior.snapshot,
     )
-    attention = Attention(state=state)
+    attention = Attention(state=state, director=GazeDirector(cfg.gaze, clock, random.Random(GAZE_SEED))
+                          if cfg.gaze.enabled else None)
 
     n = addressed = gaze_moves = 0
     gesture_times: list[float] = []
@@ -109,7 +114,7 @@ def replay(lines: Iterable[dict], *, cfg: Config, persona: Persona) -> ReplayRep
 
         # _preface, in its order: attention first, then the mood or the reaction. No cue
         # can be pending: nothing here mutes Rocky or puts it to sleep.
-        for item in attention.items():
+        for item in attention.items(addressed=decision is Decision.ADDRESSED):
             if item["name"] == "head_tracking":
                 tracking = bool(json.loads(item["arguments"])["enabled"])
                 run_s = run_s if tracking else 0.0

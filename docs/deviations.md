@@ -1695,6 +1695,368 @@ lines with known rule hits and a gap-blocked one; asserts the whole report),
 
 Entries P32 to P35.
 
+## P32. GazeDirector, the look-around brain (2026-12-09)
+
+New `familiar_brain/gaze.py`: `GazeConfig` (frozen dataclass, the plan's seven fields and
+defaults: `engage_s` 8, `max_lock_s` 6, `look_away_s` 2, `speaker_glance_s` 4, `min_hold_s` 3,
+`idle_shift_s` 20, `home` "front"), `GazeCommand`, and `GazeDirector(cfg, clock, rng)` with
+`on_line(*, addressed, awake, bearing=None, known_face=None)`, `on_reply_start()` and the
+`tracking` property. One state machine; no threads, no I/O, the clock and `random.Random`
+are injected. Nothing calls it yet: Task 3 wires it into `Attention` and adds the `[gaze]`
+table to `familiar_brain/config.py` and `config/brain.toml`, so this task touches neither
+(the plan lists only `gaze.py` and its test for Task 2).
+
+Behaviour, in the plan's priority order:
+- Not awake: `[("track", False)]` on the first such line, even if tracking was already off,
+  then nothing (also from `on_reply_start`) until a line arrives awake. Sleep closes the
+  engage window and any look-away.
+- Addressed: opens or extends the engage window to `now + engage_s`; `("track", True)` only
+  if tracking is off (never a repeated toggle, which would reset the app's speaking handoff).
+  Addressed during a look-away resumes tracking at once.
+- Inside the window: after `max_lock_s` of unbroken tracking, `("track", False), ("look",
+  "down")`; once `look_away_s` has passed, `("track", True)` on the next line.
+- Outside the window: tracking is released with `("track", False)` on the first line after
+  the window closes, and that line may also carry a look. A `bearing` different from the
+  current gaze, with at least `min_hold_s` since the last move, gives `("look", bearing)`. A
+  line with no bearing gives an idle look from left, front, right, never the same as the
+  current gaze, `home` weighted 2 to 1. `up` is never emitted; `down` only for look-aways.
+
+Where the plan left it open:
+- Current gaze: the last direction looked. While tracking it is the addressing line's
+  `bearing` when there was one, else unknown (`None`), so after release any placed voice
+  counts as different and gets a glance. It starts at `home`.
+- A "move" (for `min_hold_s` and the idle interval) is any look and any `("track", True)`;
+  releasing tracking is not a move, since the head stays where the tracker left it.
+  `min_hold_s` applies to glances and idle looks, not to tracking on being addressed or to
+  the look-away. The first line of a session may move at once (no previous move).
+- `speaker_glance_s` has no rule in the plan's behaviour text. It is used as the length of a
+  glance: after a glance at a voice, a line with no bearing starts the idle look-around once
+  `speaker_glance_s` has passed, instead of waiting the full `idle_shift_s`.
+- A placed voice that is already where Rocky looks gives nothing, not an idle shift.
+- A look-away never outlasts the engage window (review fix). If the window closes while the
+  head is still down from a look-away, the next line with no bearing gives an idle look
+  (left, front or right, `home` weighted) once `look_away_s` and `min_hold_s` have passed,
+  instead of waiting `idle_shift_s`. Before the fix, an addressed line at t=0 followed by plain
+  lines every 7 s (the evidence's cadence, no DOA) left the head down from t=7 to t=28.
+- `("track", True)` clears the "last move was a glance" flag, so the idle wait after an
+  engagement is `idle_shift_s` from the track-on, whatever happened before it (review fix).
+- Note for Task 3: `on_reply_start` before any `on_line` turns tracking on even if Rocky is
+  muted, because the director only learns `awake` from `on_line`. Call it only on a real
+  reply, after the turn's `on_line`.
+- The `speaker_glance_s` rule above can alternate glance and idle look every 3 to 4 s when DOA
+  is intermittent (bounded by `min_hold_s`). Revisit in Task 11 tuning.
+- `on_reply_start` (no behaviour given): Rocky starting to speak extends the engage window to
+  at least `now + engage_s` and turns tracking on if it is off. Task 3 decides whether to call
+  it.
+- `known_face` is accepted and unused until Task 5.
+- Ticks happen only on lines, as the plan's architecture says, so tracking is released on the
+  first line after `engage_s`, not at `engage_s` exactly.
+
+Tests added in `tests/test_gaze.py`, the plan's eight: `test_addressed_turns_tracking_on`,
+`test_tracking_released_after_engage_window`, `test_max_lock_forces_look_away_then_resumes`,
+`test_glance_follows_bearing`, `test_min_hold_between_glances` (alternating left and right
+every second for 60 s: moves at least 3 s apart, at most 21),
+`test_idle_shift_varies_direction` (six hours with no voice: only left, front, right, never
+twice running, at least 20 s apart; front 35 to 45% of shifts, the share that "home twice as
+likely" gives with no repeats), `test_no_face_never_tracks_forever` (200 non-addressed lines
+over an hour: never tracking, at least 50 looks), `test_not_awake_emits_single_track_off`.
+Beyond the plan: `test_gaze_config_defaults`,
+`test_addressed_during_look_away_resumes_tracking_at_once`,
+`test_glance_gives_way_to_idle_after_speaker_glance_s`,
+`test_glance_after_engagement_released`,
+`test_not_awake_from_the_start_still_sends_track_off_once`,
+`test_waking_after_sleep_starts_fresh`, `test_reply_start_holds_eye_contact`,
+`test_reply_start_when_idle_turns_tracking_on`. 16 tests, 0.3 s. Review fixes added
+`test_look_away_does_not_outlast_engagement`,
+`test_look_away_closing_with_window_still_holds_min_hold`,
+`test_idle_wait_after_engagement_ignores_earlier_glance`: 19 tests, 0.5 s.
+
+## P33. Wire gaze into turns (2026-12-09)
+
+`Attention` now delegates to the `GazeDirector` (P32) when `[gaze] enabled = true`, the new
+setting in `config/brain.toml`. `Attention(state=..., director=None)` and
+`Attention.items(*, addressed, bearing=None, known_face=None) -> list[dict]`: the director's
+`("track", b)` becomes `tracking_item(b)` and `("look", d)` becomes
+`call_item("move_head", {"direction": d})`, always after `tracking_item(False)` when tracking is
+on, since `move_head` is invisible under the tracker. With no director (`[gaze] enabled =
+false`) `items` is the old policy line for line: tracking on whenever awake, from the first
+line, off while muted or asleep, no `move_head`. The module docstring is rewritten.
+
+Wiring: `create_app` builds `GazeDirector(cfg.gaze, time.time, random.Random())` when enabled;
+`_preface` calls `attention.items(addressed=decision is Decision.ADDRESSED)`, so a greeting and
+a camera frame (both ADDRESSED when awake) count as engagement. `replay.py` builds the director
+the same way on its fake clock with a fixed seed (`GAZE_SEED = 0`), so a replay is repeatable;
+it already derived its gaze metrics from the items Attention emits, so that and the `items`
+call are its only changes. `bearing` and `known_face` are not passed yet (Tasks 4 and 5).
+
+Config: new `Gaze` dataclass in `familiar_brain/config.py`, a subclass of `gaze.GazeConfig`
+adding `enabled`, so the timings and their defaults live in one place and `cfg.gaze` goes
+straight to the director. `config/brain.toml` gets `[gaze]` with `enabled = true` and the
+plan's seven timings written out. Differs from the plan: the dataclass default for `enabled` is
+false, so a brain.toml with no `[gaze]` table (one written before this task, and the minimal
+configs the existing app and e2e tests write) keeps the old always-on tracking, the same
+pattern `camera_enabled` uses. The shipped config is on.
+
+Where the plan left it open, or differs:
+- State reconciling. `state.tracking` is what the robot was last told. A greeting (a new app
+  session, P16) and the revision rewind set it behind the director's back, so after the
+  director's commands `items` sends one more toggle if `state.tracking` and
+  `director.tracking` disagree. A revision therefore still gets its tracking toggle; a look
+  sent on the dropped first version is not sent again, and the director's timers are not put
+  back.
+- `on_reply_start` is not called. The Interfaces block does not ask for it, and the brain has
+  no turn on which to send anything once the reply starts (the preface goes out before the
+  first upstream frame). The addressed line already turns tracking on and opens `engage_s`.
+- The non-addressed return already went through `tool_call_events(preface or idle_items())`,
+  not `empty_response_events()` (that is only the echo path), so no change was needed there;
+  `test_ignored_line_can_carry_a_glance` pins it.
+- `longest_tracking_s <= 8.0` on the sample cannot hold, and the test asserts `<= 12.0`
+  instead. The director can change tracking only on a line, so a run lasts until the first
+  line after `max_lock_s` or the engage window. In the sample an addressed line at +138.6 s
+  is followed by 10.5 s with no line (Rocky's reply), so tracking stays on 10.5 s whatever
+  the timings: even `max_lock_s` 3 leaves that run. Two other runs are 9.3 s and 8.2 s (lines
+  4 to 5 s apart straddling the 6 s lock). Holding 8 s would need a turn the brain does not
+  get, which the Global Constraints rule out (no timer, no new channel).
+
+Numbers. Full-session replay (`scripts/replay_session.py` on
+`data/sessions/20261126-191123-88fd8f.jsonl`, `config/brain.toml`, `config/persona.yaml`):
+
+| run | lines | addressed | gestures | gestures_per_hour | tracking_on_share | longest_tracking_s | gaze_moves | max_gestures_in_any_60s |
+|---|---|---|---|---|---|---|---|---|
+| before (P31) | 1438 | 10 | 12 | 4.21 | 1.0 | 10255.0 | 0 | 2 |
+| after Task 3 | 1438 | 10 | 12 | 4.21 | 0.0056 | 17.13 | 235 | 2 |
+
+Gestures and moods are unchanged (alarmed 5, amused 5, sad 1, cheer 1). 235 looks over 2.85 h
+is about 82 an hour. The sample fixture gives tracking share 0.024, longest run 10.47 s and
+48 looks (about 148 an hour).
+
+Tests added:
+- `tests/test_attention.py`: `test_muted_sends_only_tracking_off` (muted and Deep Night: one
+  toggle off, then nothing for 200 lines, addressed or not, with bearings),
+  `test_look_is_preceded_by_tracking_off` (the look-away, and a look while `state.tracking`
+  was set on behind the director's back), `test_a_lost_tracking_toggle_is_sent_again`,
+  `test_ignored_lines_never_track_and_only_look`. The four existing tests now pass
+  `addressed=` and pin the no-director path.
+- `tests/test_app_expression.py`: `test_ignored_line_can_carry_a_glance`,
+  `test_addressed_line_turns_tracking_on_with_gaze`,
+  `test_muted_turns_carry_no_gaze_and_no_reaction`, `test_gaze_disabled_keeps_always_on`
+  (explicit `enabled = false`: the old sequence through a mute and an unmute). The `env`
+  fixture is unchanged for its importers; a `make_env` fixture appends extra brain.toml text.
+- `tests/test_replay.py`: `test_replay_gaze_targets` (share < 0.25, longest run <= 12 s, at
+  least 20 looks per replayed hour). `test_replay_counts_gestures_and_tracking` now runs with
+  `[gaze]` off, so it still pins the old always-on numbers.
+- `tests/test_config.py`: `test_gaze_section_loads_and_defaults_off_when_absent`.
+
+Run in the lane-a worktree: the task's files plus `tests/test_app_integration.py`,
+`test_gaze.py`, `test_app_sight.py`, `test_r4_checkpoint.py` and `test_phase2_companion.py`
+all pass. The other app test files and `tests/e2e` give 12 failed, 383 passed, the same 12
+tests and counts with this task's changes stashed: they read gitignored repo data (DM notes,
+the 2026-09-16 session, the knowledge db) that the worktree does not have.
+
+## P34. Look toward the voice (2026-12-09)
+
+New `familiar_brain/robot_link.py`: `RobotLink(host: str | None, *, timeout_s: float = 0.15)`
+and `RobotLink.bearing() -> str | None`, as the plan's Interfaces block gives them. It GETs
+`http://<host>:8000/api/state/doa` (a `host:port` is used as given, as `probe_robot.py` does)
+and maps the angle: under 1.05 rad `"left"`, over 2.09 `"right"`, else `"front"`
+(`bearing_from_angle`). `None` when `speech_detected` is false, on any error, bad JSON, non-200
+or timeout, with no host, or when `data/robot_caps.json` says `has_doa: false`. After 3
+failures in a row it asks nothing for 60 s; a success resets the count. One
+`requests.Session`, GET only.
+
+Robot check, one read-only GET on 2026-12-09 to `http://10.0.0.100:8000/api/state/doa`:
+HTTP 200 in 9.7 ms, body `{"angle":0.36651915311813354,"speech_detected":false}`. The shape
+the plan assumes (angle in radians, `speech_detected`) is what daemon 1.16.0 sends, so nothing
+was changed for it.
+
+Wiring: `create_app` builds the link when `[gaze] enabled` and `use_sound_direction` are both
+true, host from `ROBOT_HOST`. In `/v1/responses`, on the streamed path, for a spoken line
+(`kind is None`) and only while awake and unmuted, `bearing()` is called once on the request
+thread right before `_preface`, which passes it to `attention.items(..., bearing=...)`. The
+JSON (non-streaming) path has no preface, so it does not ask. The director already handled a
+bearing (P32): a glance on a non-addressed line, the tracked face's side on an addressed one.
+
+Config: `[gaze] use_sound_direction = true` (plan) and `sound_direction_timeout_s = 0.15` in
+`config/brain.toml` and the `Gaze` dataclass, same defaults there.
+
+Where the plan left it open, or differs:
+- The time budget. `requests`' timeout bounds each socket wait, not name lookup or the total,
+  and `ROBOT_HOST` can be `reachy-mini.local` (launch.ps1 exports whichever target answered),
+  which may not resolve in WSL and can block for seconds. So the GET runs on a short-lived
+  daemon thread that the request thread joins for at most `timeout_s`; a turn never waits
+  longer. If the previous read is still running, that turn counts a failure instead of
+  starting another. The call is still made once per turn from the request thread before
+  `_preface`, as the plan says; only the socket work is on the helper thread.
+- Caps file. Read once at construction from the repo root
+  (`Path(__file__).parent.parent / "data" / "robot_caps.json"`), not the cwd. Missing,
+  unreadable, not JSON, or no `has_doa` key counts as unknown and the link calls; only an
+  explicit `has_doa: false` turns it off.
+- `FAMILIAR_NO_ROBOT=1` (what `start_all.sh --skip-robot` sets) means no host, whatever
+  `ROBOT_HOST` says. The plan names only `ROBOT_HOST`.
+- `tests/conftest.py` gains an autouse fixture that removes `ROBOT_HOST` from the environment,
+  so a test run from a shell that launch.ps1 started never reaches the real robot. Tests that
+  want a host set it themselves.
+- The replay harness accepts a `doa` field but still does not map it to a bearing; Task 4's
+  file list does not include `replay.py`, and the 2026-11-26 session has no DoA in it.
+
+Tests added, `tests/test_robot_link.py` (all against a local fake daemon):
+`test_bearing_maps_angles` (0.3 left, 1.57 front, 2.8 right), `test_no_speech_is_none`,
+`test_timeout_is_none_within_budget` (server sleeps 1 s, call returns `None` in under 0.3 s),
+`test_backs_off_after_three_failures` (no request for 60 s after three 500s, then asks again),
+`test_a_success_resets_the_failure_count`, `test_no_host_is_none_and_calls_nothing`,
+`test_caps_without_doa_disable_calls`, `test_missing_or_unclear_caps_still_call` (4 cases),
+`test_malformed_answer_is_none`, and through the app: `test_ignored_line_glances_toward_the_voice`
+(an ignored line with the voice on the right carries exactly `move_head right`),
+`test_sound_direction_off_never_calls_the_robot`, `test_no_robot_env_never_calls_the_robot`.
+
+Run in the lane-a worktree: `tests/test_robot_link.py` with `test_config.py`, `test_attention.py`,
+`test_gaze.py`, `test_app_expression.py`, `test_replay.py`, `test_app_integration.py`,
+`test_native_robot_and_profiles.py`, `test_app_sight.py`, `test_probe_robot.py`, `test_companion_ui.py`,
+`test_phase2_companion.py` and `test_r4_checkpoint.py`: 160 passed.
+
+## P35. Face recognition, consent first (2026-12-09)
+
+Step 1 spike: passed, so the task went ahead. Read on 2026-12-09 from the public source of
+pollen-robotics/reachy_mini_conversation_app (GitHub main, fetched into a scratch folder and
+never run): `tools/camera.py` returns `{"b64_im": <base64 JPEG>}`, or `{"error": ...}` when the
+question is empty, the app's camera is disabled or no frame came; the tool keeps
+`needs_response = True` (`tools/core_tools.py:76`). `huggingface_realtime.py`
+`_handle_tool_result` (lines 1085 to 1232) sends a `function_call_output` holding the result
+with `b64_im` swapped for `image_attached: true` (`_sanitize_tool_result_for_model`, line 457),
+then a user message whose only part is `input_image` with a `data:image/jpeg;base64,` URL
+(lines 1165 to 1185), then one `response.create` once the batch's tools are done (1230 to
+1232). A model-made call has `is_idle_tool_call=False` (line 1493), so its result is always
+sent. In the brain that request ends on an image-only user message, so
+`continuation_kind` (`familiar_brain/responses_api.py:71-74`) already calls it `"sight"`, and
+`empty_response_events()` (`responses_api.py:152`) holds no text delta (no speech) and no
+tool call (nothing for the app to run, so no further request). The 2026-11-26 brain.log has a
+real `"decision": "SIGHT"` record, so frames do reach the brain through speech-to-speech.
+Pinned by `test_spike_brain_camera_call_comes_back_as_sight_and_an_empty_answer_is_silent`,
+built on a fake that mirrors those lines.
+
+What changed:
+- New `familiar_brain/faces.py`: `FaceBook(store_path, *, threshold=0.36, models_dir=...)`,
+  `enroll(name, jpeg) -> bool`, `identify(jpeg) -> list[SeenFace]`, `forget_all()`, plus
+  `names()` and `models_present()`. `SeenFace(name: str | None, bearing: str, score: float)`.
+  YuNet (`cv2.FaceDetectorYN`) finds faces, SFace (`cv2.FaceRecognizerSF`) embeds them, cosine
+  match against each enrolled person's embeddings; `name` is set only at or above threshold.
+  Bearing from the face centre: left third `"left"`, middle `"front"`, right third `"right"`,
+  the words the GazeDirector already uses. Enrol keeps the face's unit embedding in
+  `data/faces.json` (`data_dir/faces.json`, beside `behavior.json`), never a picture. identify
+  never writes. Frames wider than 640 px are shrunk first. Enrol needs exactly one face in the frame
+  (review fix below). Without OpenCV or the model files
+  the book is inert (enrol False, identify `[]`).
+- New `scripts/fetch_face_models.py`: downloads into `data/models/` (gitignored), pinned to
+  opencv_zoo commit `48b10fa505aeb51fbd127fc60a5c660040e823b7` and checked by SHA-256:
+  `face_detection_yunet_2026may.onnx` (MIT License, Shiqi Yu) and
+  `face_recognition_sface_2021dec.onnx` (Apache License 2.0). The zoo README names the 2026may
+  YuNet export as the default for OpenCV 5.x, and `opencv-python-headless` resolved to 5.1.0.95.
+- `responses_api.py`: `SILENT_LOOK_ARGS = {"question": "silent look: who is at the table"}`,
+  `is_silent_look(req)`, `attached_jpeg(req)`, `without_silent_looks(items)`.
+- `app.py`: on the streamed path, a line that is not ADDRESSED (`kind is None`) gets
+  `call_item("camera", SILENT_LOOK_ARGS)` appended to its preface when `[gaze] enabled`,
+  `[behavior] camera_enabled`, awake and unmuted, the models are on disk, and either an
+  enrolment is waiting or someone is enrolled and `face_check_s` has passed since the last
+  look. A sight continuation whose camera call is a silent look is handled before the gate:
+  the waiting name is enrolled, or `identify` runs and `BrainState.seen_faces` becomes
+  `{name: bearing}` for the enrolled people seen; it is answered with
+  `empty_response_events()` (or an empty JSON response), timing label `LOOK`, nothing logged
+  to the session, nothing sent upstream. A camera error on a silent look gets the same empty
+  answer. `_without_gestures` also drops every silent look (call, result, frame) from the
+  history it sends upstream, so a later addressed turn never shows Gemma that frame.
+  `_preface` takes `known_face`: `seen_faces[speaker_role]` when voice ID named the speaker and
+  the camera is allowed.
+- Routes: `POST /api/faces/enroll {"name"}` answers 202 and arms the next silent look to
+  enrol that name; `DELETE /api/faces` forgets every face; both 409 while `camera_enabled` is
+  false. Enrol also refuses a real player name (as speaker enrolment does), and 503 when
+  `[gaze]` is off or the models are missing.
+- `gaze.py`: on an addressed line `known_face` wins over the mic array's bearing.
+- UI (`index.html`, `companion_plus.js`): "Enrol face" beside the speaker "Enroll (5s)"
+  button, using the same role name box, and a "Forget faces" button under "Clear All
+  Profiles", with a line saying faces stay on the laptop and unknown faces are never stored.
+- `pyproject.toml`: `opencv-python-headless>=5.1`; `uv.lock` refreshed with `uv lock` (lock
+  only, the shared venv untouched; OpenCV was put in it with `uv pip install`).
+- Config: `[gaze] face_check_s = 45.0` (plan), `face_threshold = 0.36` (plan's FaceBook
+  default), `face_models_dir = "data/models"`, in `config/brain.toml` and `Gaze`, same defaults.
+
+Where the plan left it open, or differs:
+- `FaceBook` takes an extra keyword `models_dir` (default `data/models`) so tests and the
+  config can point at the models; the plan's signature is otherwise as given.
+- "Takes the next camera frame": the brain has no camera of its own, so enrolment waits for
+  the next quiet line, whose silent look carries the frame. Hence 202, not 200.
+- `GET /api/faces` (names, pending enrolment, consent and model state) was added so the UI and
+  TJ can check an enrolment took; the plan names only POST and DELETE.
+- `DELETE /api/faces` refuses with 409 while the camera is off, because the plan says both
+  routes do. That means forgetting needs Eyes Open; deleting `data/faces.json` by hand also
+  works. Flagged for TJ: forgetting with the eyes closed may be the better rule.
+- A face's bearing is where it sat in the frame, so it is relative to where the head pointed
+  when the frame was taken. Each look replaces `seen_faces` whole.
+- With an addressed line the daemon's tracker still picks the face itself, so `known_face`
+  only sets which side the director records the head facing, as the DoA bearing did in P34.
+- speech-to-speech strips images from its own history after each reply
+  (`LLM/chat.py` `strip_images`, read in WSL), and its compaction prompt is text only, so the
+  frame does not linger there either.
+- Fixture faces: five NASA portraits (public domain) from Wikimedia Commons, shrunk to 240 px;
+  sources and licence in `tests/fixtures/faces/README.md`. Same person scores 0.73 to 0.77,
+  different people 0.22 or less.
+
+Numbers (laptop CPU, these fixtures): model load on first use 244 ms, `identify` 8.7 ms median.
+
+Tests added, `tests/test_faces.py`: the spike test above, `test_enroll_then_identify_same_person`,
+`test_two_people_are_told_apart` (two faces in one frame, left and right),
+`test_unknown_face_is_not_stored` (name None, store byte-identical, no new file),
+`test_no_face_returns_empty`, `test_forget_all_removes_every_face`,
+`test_routes_refuse_when_camera_disabled`, `test_silent_look_never_reaches_llm` (no look with
+nobody enrolled; enrol through the route; a look's frame enrols and then matches; a camera
+error is silent; no `/responses` request reaches the fake LLM; a later addressed turn sends no
+image or camera call upstream; no image in the session log), and
+`test_known_face_bearing_wins_when_addressed`. The model tests skip with a reason when
+`data/models/` lacks the files.
+
+Run in the lane-a worktree: `tests/test_faces.py` with `test_app_sight.py`,
+`test_app_expression.py`, `test_attention.py`, `test_gaze.py`, `test_config.py`,
+`test_responses_api.py`, `test_state.py`, `test_companion_ui.py`, `test_robot_link.py`,
+`test_replay.py`, `test_phase2_companion.py`, `test_native_robot_and_profiles.py` and
+`test_app_integration.py`: 174 passed.
+
+Review fixes (2026-12-09, commit "fix: review fixes for Task 5"):
+- Enrol takes a face only when it is the only one in the frame. The frame comes from the next
+  silent look, with the head wherever the director last sent it, so at a full table the
+  largest face (the old rule) could be a bystander, saved under someone else's name: the
+  reviewer reproduced Armstrong enrolled as "Sally" from a frame with both. `enroll` now
+  returns False and logs the count for 0 or 2 or more faces. The waiting name is cleared
+  either way (no retry), and `GET /api/faces` gains `last_enrolment: {"name", "ok"}`, cleared
+  by `DELETE /api/faces`. After "Enrol face" the UI asks `GET /api/faces` every 3 s for up to
+  3 minutes and says whether the face was taken, or that the picture needs exactly one face.
+  Still open: one face in the frame can be the wrong person when the head points at someone
+  sitting alone; the UI copy asks that only the person being enrolled faces the robot.
+- A frame whose camera call speech-to-speech stripped (P21: `_drop_unpaired_ordered_turns_locked`
+  while a preface gesture's result is pending) no longer reaches Gemma as a question, which
+  made Rocky talk about the table unprompted. `face_state["awaiting_frame"]` is set when a
+  silent look goes out and cleared when its frame comes back or when any turn is forwarded to
+  Gemma (streamed and JSON paths). A sight continuation that arrives while it is set takes
+  the silent-look path even without a matching call. Gemma asks for frames only on turns
+  forwarded to it, so an unmatched frame after one of those is still Gemma's.
+- Not changed, for Task 14 to check live: a pending `camera` call still blocks every s2s LLM
+  request and `response.create` (P21 keeps camera blocking because a reply needs the frame).
+  So each silent look holds back an addressed reply that lands before its frame returns, and
+  a frame that never returns would stall s2s the way P21 describes, now from a brain-issued
+  call at most every `face_check_s`. Exempting silent looks in `run_s2s.py` was not done: a
+  late camera result would then send `response.create` while an addressed reply may be in
+  progress, which cannot be checked without the real s2s and app. Task 14 should watch for
+  a reply delayed right after a quiet line, and for a stall after a silent look.
+- Not changed, for Task 14: nobody has checked whether the robot's camera image is mirrored,
+  which would swap "left" and "right" in `SeenFace.bearing`. The effect is small, as
+  `known_face` only sets which side the director records the head facing.
+- Not changed: `face_models_dir = "data/models"` is relative to the working directory, as
+  `data_dir` (from `[knowledge] db_path`) already is; the brain is launched from the repo root.
+- Not changed: the spike test builds the follow-up by hand; `test_silent_look_never_reaches_llm`
+  covers the brain-issued call end to end.
+
+Tests added: `test_enroll_refuses_a_frame_with_two_faces`,
+`test_failed_enrolment_is_reported_and_not_retried`,
+`test_silent_look_stripped_by_s2s_is_still_silent` (all in `tests/test_faces.py`).
+
 <!-- end of lane A section -->
 
 ### Lane B: responsiveness (Tasks 6 to 9)

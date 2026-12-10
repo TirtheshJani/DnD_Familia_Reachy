@@ -51,3 +51,29 @@ expressiveness = 60
 curiosity = 50
 bravery = 55
 camera_enabled = false
+
+[gaze]
+# The GazeDirector (familiar_brain/gaze.py): eye contact only while Rocky is engaged, a
+# look-away after max_lock_s, and a look around the table the rest of the time. false
+# keeps the old policy, face tracking always on while awake.
+enabled = true
+engage_s = 8.0
+max_lock_s = 6.0
+look_away_s = 2.0
+speaker_glance_s = 4.0
+min_hold_s = 3.0
+idle_shift_s = 20.0
+home = "front"
+# Glance toward the voice: one read-only GET per turn to the daemon's /api/state/doa on
+# ROBOT_HOST (familiar_brain/robot_link.py). A turn waits at most
+# sound_direction_timeout_s for it; off when data/robot_caps.json says has_doa = false.
+use_sound_direction = true
+sound_direction_timeout_s = 0.15
+# Who is at the table (familiar_brain/faces.py). At most every face_check_s, on a line not
+# said to Rocky, the brain asks for one camera frame of its own, matches it against the
+# faces enrolled on purpose and answers it with nothing: no speech, no LLM. Only while
+# [behavior] camera_enabled (Eyes Open) and someone is enrolled. Unknown faces are never
+# stored. The models come from scripts/fetch_face_models.py.
+face_check_s = 45.0
+face_threshold = 0.36
+face_models_dir = "data/models"
