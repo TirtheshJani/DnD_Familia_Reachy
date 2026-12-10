@@ -423,6 +423,12 @@
       if (last.name !== name) return;
       if (last.ok) {
         notify(`Rocky knows ${name}'s face now.`, "ok");
+      } else if (last.reason === "cancelled") {
+        notify(`No face enrolled for ${name}: the eyes were closed before a picture was taken.`, "error");
+      } else if (last.reason === "timed out") {
+        notify(`No face enrolled for ${name}: Rocky did not take a picture in time. Ask again with the eyes open.`, "error");
+      } else if (last.reason === "no frame") {
+        notify(`No face enrolled for ${name}: the camera did not send a picture. Try again.`, "error");
       } else {
         notify(`No face enrolled for ${name}: the picture needs exactly one face in it. Try again with only ${name} facing the robot.`, "error");
       }
