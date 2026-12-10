@@ -1591,6 +1591,30 @@ lines, 2.85 h) with `scripts/replay_session.py`, `config/brain.toml` and `config
 | run | lines | addressed | gestures | gestures_per_hour | mood_counts | tracking_on_share | longest_tracking_s | gaze_moves | max_gestures_in_any_60s |
 |---|---|---|---|---|---|---|---|---|---|
 | before (main, 2026-12-09) | 1438 | 10 | 12 | 4.21 | alarmed 5, amused 5, sad 1, cheer 1 | 1.0 | 10255.0 | 0 | 2 |
+| after (rocky-gaze, 2026-12-10), keyword rules only | 1438 | 15 | 18 | 6.32 | ack 7, alarmed 5, amused 4, sad 1, cheer 1 | 0.0096 | 31.0 | 233 | 3 |
+| after (rocky-gaze, 2026-12-10), as the app runs (`--reaction-embed`) | 1438 | 15 | 120 | 42.13 | scared 22, amused 21, alarmed 14, joyful 13, curious 12, sad 11, angry 11, cheer 9, ack 7 | 0.0096 | 31.0 | 233 | 4 |
+
+Held-out session `20261126-185453-dfb45e` (193 lines, not used for the mood examples), as
+the app runs: before 2 gestures (8.9 an hour); after 16 gestures (71.2 an hour), tracking
+share 0.018, longest tracking 14.6 s, 31 gaze moves. Sample fixture as the app runs: 86.3
+gestures an hour, top mood 25%, at most 3 in any 60 s.
+
+Addressed rises from 10 to 15 because introductions ("this is Rocky", "Rocky, say hi") now
+count (Task 12). The 31.0 s longest tracking run is one chain of lines said to Rocky (P43).
+
+Latency, from `scripts/latency_report.py` on the 2026-11-26 run (P37):
+
+| run | addressed turns | speech end to first token p50 | p90 | cancellations inside those turns |
+|---|---|---|---|---|
+| before (2026-11-26 run) | 10 | 3.306 s | 8.332 s | 11 |
+| after | needs a live session (Task 14) | | | |
+
+The after latency cannot be measured offline. Two findings bound what to expect: none of the
+2026-11-26 cancellations happened after a reply had text, so reply protection (Task 8) would
+not have saved any of them, and the stable prompt prefix (Task 6) caches only about 600 of
+3,000 to 3,400 prompt tokens, because the Gemma 4 chat template puts the tools and the whole
+history after the system text (P36, P38). The shorter smart-turn grace (1200 ms to 800 ms on
+1,203 incomplete segments) is the change most likely to show.
 
 <!-- end of before-and-after section -->
 
@@ -2752,5 +2776,61 @@ failures in this worktree before and after the change: they need gitignored file
 ### Integration (Task 13)
 
 Entry P43.
+
+## P43. Integration, whole-branch review and a lost log (2026-12-10)
+
+**Merges.** Lanes A, B and C merged into `rocky-gaze` in that order. Conflicts were all two
+lanes adding beside each other (`[gaze]` and `[barge_in]` in brain.toml, config.py and
+test_config.py; imports in app.py and replay.py; new tests at the end of
+test_app_integration.py); both sides were kept. One semantic clash:
+`test_gaze_disabled_keeps_always_on` (lane A) expected nothing on an addressed turn, and lane
+B's acknowledgement now sends the nod; it now expects exactly that nod and still checks for no
+tracking toggle and no move_head.
+
+**Liveliness retune.** With Task 9's nod the sample replay reached 92.4 gestures an hour, over
+the 90 ceiling of `test_replay_liveliness_targets`. A sweep over reaction_threshold
+(0.60, 0.61, 0.62), reaction_margin (0.01, 0.02) and reaction_gap_s (20, 22, 25) on the sample,
+the full session and the held-out session picked reaction_threshold 0.61 with the rest
+unchanged: sample 86.3, full 42.1, held-out 71.2 an hour, top mood at most 31%, at most 4 in a
+minute. TJ's gitignored `config/persona.yaml` got the line `ack: play_emotion:yes_understanding`
+(P39), so the nod is the 2.6 s move rather than the 4.3 s attentive one.
+
+**Whole-branch review.** Eight reviewers, one per Review Focus item, one for the Global
+Constraints, one for merge seams and one for the riskiest code, found 33 issues; each went to
+two skeptics told to refute it. 26 survived, many of them the same bug seen from different
+lenses, and all were fixed in four parallel branches, each checked by a fresh reviewer:
+
+- Gaze. The director treated a look as permanent, but the conversation app's idle breathing brings the head back to neutral a moment after a move_head. Looks are now transient: after a new tunable [gaze] look_hold_s (default 3.0 s), and once tracking lets go, the director takes the head to be at home. An idle look never picks where the head already faces, so from home it goes left or right, and front is chosen only to come back from a side the head is still on. A voice from the side of the last look gets a fresh glance once the hold has passed. An addressed line while tracking now restarts the max_lock_s lock instead of falling into the look-away, so a back-and-forth no longer gives every other reply facing the floor. Only a line not said to Rocky, inside the engage window, can start the look-away. app.py calls GazeDirector.on_reply_start() once, at the first spoken text token. It emits nothing (that turn's tool calls are already out) and restarts the lock and the engage window, so a line early in the reply does not break eye contact. A mutex guards the director's state because that call comes from the streaming reply's thread. With the shipped timings (6 s lock plus 2 s look-away equals the 8 s window), a look-away now usually ends the engagement rather than resuming tracking. An addressed line from a placed voice (known face first, else DoA) that differs from where the head points, with tracking off, now sends move_head toward that side before head_tracking(true), inside min_hold_s too, so the tracker acquires the speaker's face. A line with no bearing within speaker_glance_s of the last line that had one holds the head. The shortened idle wait after a glance is gone, since the app already brings the head home: after a glance the next idle look waits idle_shift_s, as the plan's Task 2 text says. So one speaker with an intermittent DoA reading no longer swings the head to the empty side at either 2.5 s or 7 s line gaps. A revision rewind now restores the director (snapshot and restore, its random state included), so the revision sends the look its dropped first version sent. On an unmute or a wake from Deep Night that leaves Rocky awake, state.tracking becomes None (unknown), and the next turn sends whichever toggle the director wants. This covers the native reachy_familiar client, which switches its tracker on by itself on wake. One narrow race remains: on the native path, a line arriving within the client's 0.8 s poll of the wake has the welcoming cue wake the creature after that turn's toggle. The director runs on time.monotonic. Replay of the full 2026-11-26 session: tracking_on_share 0.70% to 0.96%, longest_tracking_s 17.1 s to 31.0 s, gaze_moves 235 to 233 (about 82 an hour, all now real moves). The sample's longest run went from 10.5 s to 31.0 s: three addressed lines at +118.1, +122.1 and +138.6 s, then nothing until +149.1 s. Every part of that run is engagement with players talking to Rocky, so test_replay_gaze_targets now allows 32 s.
+- Faces. Four confirmed review findings on face enrolment and the silent look are fixed. First, an enrolment now takes its frame only from a look sent after Enrol face was pressed. face_state counts looks (look_seq) and records the count when an enrolment is armed (armed_seq). A frame from an earlier look is only matched. Call ids cannot be used for this, because speech-to-speech rewrites them and P21 can strip the call. FaceBook.enroll also refuses a face that already matches a different enrolled name. Second, a waiting enrolment ends with reason 'cancelled' whenever POST /api/camera or POST /api/behavior leaves the eyes closed, through a new on_camera_off callback on register_companion_routes. It also ends with reason 'timed out' after the new [gaze] face_enroll_timeout_s (default 180, the length of the UI watcher). Third, a silent-look result with no frame ends the enrolment with reason 'no frame', and the new [gaze] face_retry_s (default 10) spaces looks out even while an enrolment waits. A result that says image_attached but holds no image is speech-to-speech's tool follow-up prefetch: it is left waiting for the frame, so the enrolment survives and a stripped frame does not reach Gemma. Fourth, scripts/run_s2s.py patch_chat_pending_tools no longer treats a pending camera call with SILENT_LOOK_ARGS as blocking. In s2s 1.0.0 a line said while a call blocked was dropped, not delayed, so the Task 5 note's 'holds back an addressed reply' and its Task 14 check for a delayed reply were wrong. A late frame's response.create during a reply gets conversation_already_has_active_response and leaves the reply alone. This was checked against the real Chat in WSL, run as a script because the s2s venv has no pytest. last_enrolment now carries a reason only for the three new failure kinds. companion_plus.js still shows its fixed 'needs exactly one face' text for every failure, which is wrong for these reasons. It was left alone because it is outside this cluster's files. Still open: a frame delayed past face_retry_s would be credited to a newer enrol look. Also, since an addressed turn can now go ahead while a look is out, a frame whose call speech-to-speech strips afterwards reaches Gemma, as the stripped-call test already documents.
+- Speech. clean_spoken no longer treats every asterisk span as a stage direction. Asterisks around one to three words are emphasis, so the words stay ("Do *not* open that door" is spoken as "Do not open that door"). Before, deleting them could flip a sentence's meaning. Longer asterisk spans are still dropped. A run of asterisks with whitespace on both sides, as in "5 * 3" or a bullet, is literal. An asterisk still open when the reply ends is also kept, so the words after it are no longer lost. The limit of three words is the module constant MAX_EMPHASIS_WORDS, not a brain.toml setting, because it is a text rule like the lexicon's MIN_FUZZY_LEN and not a runtime tunable. Parentheses are now removed repeatedly, so nested ones go too. An unclosed parenthesis drops the rest of the reply only when a word follows it, as in a direction cut off at the end ("A twelve. (I settle back" is spoken as "A twelve."). A "(" after ":" or ";" (an emoticon) or before a space is literal and never pairs with a later ")", so "Hmm :( that hurts. Run!" is spoken whole (orchestrator fix after the cluster review, commit e0589f4; 30000-case streaming fuzz, 0 mismatches). The streaming filter holds text by the same rules and ignores asterisks inside parentheses, so what streams out always equals clean_spoken of the whole reply. Cost: a short action like "*nods*" is now spoken as "nods", and an unpaired opener such as "2*6" mid-reply holds the rest of the reply until the stream ends. The must_speak guarantee in upstream now counts only text that survives clean_spoken, so a reply that is only a stage direction gets the existing single ask-again with no tools, rather than silence. The reply guard in run_s2s.py changes in three ways. First, a finished line from another turn ends protection only when nothing is held or the line belongs to the held speech; a later held start keeps its barge-in, and any line other than the one being answered can barge in by naming Rocky. Second, the guard is also cleared when the LM output processor sees the session end, so a first TTSInput released after the VAD's session end cannot protect the next session's turns. Third, persona_names adds the lexicon's misheard spellings of the persona name and aliases ("Roggy"), so barge-in by name hears the same names the gate accepts. tests/test_run_s2s.py was later run under the WSL s2s interpreter with pytest from a temporary --target directory (see below). Addendum on asterisk pairing: the first fix for finding 23 counted a '*' as literal only when it had whitespace on both sides. A star inside a word or number, as in '2*6' or '2d6*2', still paired with the next asterisk in the reply, so 'Deal 2d6*2 damage. *Never* flee.' was spoken as 'Deal 2d62 damage. Never* flee.' and a dice result became a different number. Asterisk runs now follow flanking rules. A run opens a span only at the start of a word (no letter or digit before it, no space after it). It closes a span only at the end of a word (no space before it, no letter or digit after it). Every other run is literal. _unstar and _safe_end pair runs the same way, so the streamed text still equals clean_spoken, and a 200000-case fuzz found no mismatch. To keep '*whirs (softly)*' closing under these rules, closed parentheses are now blanked to a gap character instead of spaces, and that character turns back into spaces before the text is spoken. A star just before a parenthesis that is still open is held until the parenthesis closes. Behaviour on the 2026-11-26 run logs is unchanged. No new tunables.
+- Sound direction and latency report. Sound direction was read once per turn when the brain request arrived. By then the line's speaker had been quiet for about half a second or more, and speech_detected is the mic array's live flag, so the read usually gave None or picked up whoever was talking next. RobotLink now polls the daemon's read-only GET /api/state/doa on a daemon thread inside the brain, every [gaze] sound_direction_poll_s (default 0.2). It keeps the last angle seen with speech_detected true, with its time. bearing() answers at once from that cache while the reading is at most sound_direction_max_age_s old (default 3.0); otherwise it returns None. The request thread never waits on the robot, there is no new process, and nothing but this GET goes to the robot. The caps-file gate, FAMILIAR_NO_ROBOT and the 3-failure 60 s backoff are kept, the backoff now inside the poller. The poller starts only when [gaze] enabled, use_sound_direction and a robot host are all set, and the app's close() stops it. One app.py comment above the bearing read was reworded because it no longer described the code. latency_report placed every line without a turn id under the VAD turn named last, so a turn starting mid-reply could take the previous turn's request, first token and Response done. It now pairs them by order: a turn's request is the first pipeline POST after its last transcript and before the next one. Untagged POSTs come from outside the pipeline and are ignored. First-token lines belong to the latest request. A Response done belongs to the oldest request still open. A cancelled generation, a stale generation-done and table talk cancelling the reply close requests that will never get a done. Pure FIFO was rejected because on the 2026-11-26 log it drifts by one after a transcript that was flushed before its request. A real overlapping-turns fixture (19:43:47 to 19:44:03) was added. On that run, which predates P38, the corrected report is identical to the old one.
+
+Rejected by the skeptics (7): one-voice-from-one-side stopping the look-around, known_face
+being bookkeeping only (later fixed anyway under the gaze cluster), CI coverage of the muted
+guards, Forget faces needing Eyes Open (left as the plan says; worth TJ's call), and three
+"tests are skipped here" items that only held while the face models were absent.
+
+**The 2026-11-26 run logs were deleted.** `start_all.sh` keeps the newest 20 run directories
+under data/logs and removes the rest. The e2e tests in test_tier1_happy_paths.py,
+test_tier2_edge_errors.py, test_tier3_cross_feature.py and test_tier4_dnd_scenarios.py
+launched the real `scripts/start_all.sh` (it cds to its own parent,
+so the test's cwd did not matter): every full run of the suite made about 8 run directories in
+the real data/logs and relinked data/*.log. The suite ran three times in the main checkout on
+2026-12-09 and 2026-12-10, and the third run pruned the five recorded runs
+`20261126-170206`, `-170445`, `-171449`, `-180452` and `-185149` (s2s.log, brain.log,
+llama.log). No other copy was found on disk or in WSL. What survives: the session transcripts
+in data/sessions, the excerpts committed as tests/fixtures/s2s_turn53.log, brain_turn53.log and
+s2s_overlap_turn186.log, and every before number in this file. Windows File Recovery might
+still find them; it needs admin rights and a second drive, so it was left to TJ. Fixed: all ten e2e launches now run a copy of scripts/ and config/ in tmp_path
+(`_start_all_repo`), and a session fixture in tests/conftest.py
+(`_tests_leave_the_real_run_logs_alone`) fails the run if any test leaves a new run directory
+in the real data/logs. A full e2e run afterwards: 245 passed, data/logs unchanged. The stub run
+directories the tests had made were removed.
+
+**Verification.** Final full suite on Windows, `uv run pytest -q`: 1020 passed, 14 skipped, 3 deselected (baseline 843 passed, 12 skipped, 2 deselected); the skips are the WSL-only s2s tests and the existing environment skips; the s2s patch
+tests (tests/test_run_s2s.py, tests/test_start_all_vad_args.py) under the WSL s2s interpreter
+with the real speech_to_speech 1.0.0: 31 passed. Face models fetched into data/models with
+scripts/fetch_face_models.py (same hashes as lane A's copy), so the face tests run rather than
+skip.
 
 <!-- end of integration section -->
