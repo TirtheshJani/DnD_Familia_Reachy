@@ -74,3 +74,16 @@ def test_gate_report_omits_the_missing_flag_when_the_log_is_there(tmp_path: Path
     brain_log = tmp_path / "brain.log"
     brain_log.write_text(json.dumps({"total_ms": 900, "decision": "ADDRESSED", "spoke": True}) + "\n")
     assert "brain_log_missing" not in gate_report(p, brain_log)
+
+
+def test_gate_report_reads_timestamped_brain_log(tmp_path: Path):
+    """Since Task 7 every brain log line starts with a wall-clock time (app.LOG_FORMAT)."""
+    p = _log(tmp_path)
+    brain_log = tmp_path / "brain.log"
+    brain_log.write_text("\n".join([
+        "2026-12-10T20:00:01.250 " + json.dumps({"total_ms": 900, "decision": "ADDRESSED", "spoke": True}),
+        "2026-12-10T20:00:05.500 " + json.dumps({"total_ms": 2100, "decision": "ADDRESSED", "spoke": True}),
+        "2026-12-10T20:00:06.000 live indexed 1 chunk(s)",
+        " * Running on http://127.0.0.1:8090",
+    ]))
+    assert gate_report(p, brain_log)["latency_median_ms"] == 1500

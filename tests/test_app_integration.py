@@ -510,3 +510,29 @@ def test_optional_classifier_keeps_budget_and_cooldown_prevents_consecutive_stal
         assert len(seen) == 1
     finally:
         opt_app.extensions["close"]()
+
+
+def _timing_records(caplog) -> list[dict]:
+    return [json.loads(r.getMessage()) for r in caplog.records if r.name == "familiar.timing"]
+
+
+def test_addressed_turn_records_first_token_ms(env, caplog):
+    client, _fake, _tmp, _app = env
+    caplog.set_level("INFO", logger="familiar.timing")
+    _turn(client, [_msg("user", "Understudy, roll me a d20")])
+    rec = [r for r in _timing_records(caplog) if r["decision"] == "ADDRESSED"][-1]
+    assert 0 <= rec["first_token_ms"] <= rec["total_ms"]
+
+
+def test_create_app_timestamps_the_brain_log(env, monkeypatch):
+    import logging
+
+    from familiar_brain import app as app_mod
+
+    _client, _fake, tmp, _app = env
+    seen: list[dict] = []
+    monkeypatch.setattr(logging, "basicConfig", lambda **kw: seen.append(kw))
+    other = create_app(tmp / "brain.toml")
+    other.extensions["close"]()
+    assert [kw.get("format") for kw in seen] == [app_mod.LOG_FORMAT]
+    assert seen[0]["datefmt"] == app_mod.LOG_DATEFMT

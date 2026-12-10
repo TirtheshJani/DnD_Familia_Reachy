@@ -1766,6 +1766,88 @@ with this change stashed. They need gitignored repo notes and session files
 (`test_t1_f08_*`, `test_t1_f12_*`, `test_t2_f08_*`, `test_t2_f12_4`, `test_t3_01`,
 `test_t3_22`, `test_t4_07`) that this worktree does not have.
 
+## P37. Measure what the table feels (2026-12-09)
+
+**What changed.** `TurnTimer.mark_once(name)` records a mark the first time only, in ms
+since the turn started, and does not restart the running mark, so `generation_ms` keeps
+its meaning. The streaming generator in `app.responses` calls `mark_once("first_token")` at
+the first `response.output_text.delta` frame, so an addressed turn's timing record gains
+`first_token_ms` (brain request to first word). `create_app` now configures the root log
+handler once with `app.LOG_FORMAT` / `app.LOG_DATEFMT`, so every brain log line starts with
+local ISO wall-clock time (`2026-12-10T20:00:02.500 {...}`). It uses `logging.basicConfig`,
+which is a no-op when the root logger already has handlers (pytest), and the old
+`basicConfig(format="%(message)s")` in `main()` is gone, since it ran first and would have
+made the new one a no-op. In `scripts/run_s2s.py` the stream wrapper of
+`patch_responses_request` logs `LLM first text delta after N s` once per brain request, at
+the first non-empty `TextDelta`, so s2s.log has the first word on s2s's own clock. New
+`scripts/latency_report.py <run_dir> [--json]` prints, per addressed turn,
+`speech_end -> final transcript -> brain request -> first token -> response done` and the
+count of "speech during pending response: cancelled" inside the turn, then p50/p90 of
+speech_end to first token.
+
+**Definitions the report uses.** A turn is one VAD turn id in s2s.log (`turn=turn_N`); lines
+without a turn id belong to the turn named last. speech_end is the turn's first "Speech
+soft-ended", the moment the table first went quiet, so every reopen that follows counts
+against the reply. The final transcript is the turn's last "Transcription completed", the
+brain request the first httpx POST to `/v1/responses` after it, response done the first
+"Response done" after that. A turn is addressed when that response went out with
+`input_tokens > 0` (the brain asked llama), or when a timestamped ADDRESSED brain record
+lines up with its brain request within 1 s. The first token comes from, in order: the new
+run_s2s delta line; the brain record's `first_token_ms` (record time minus `total_ms` plus
+`first_token_ms`); for older logs, the first `ResponsesApiModelHandler: N s` line, which
+s2s's baseHandler writes at each LLM chunk it emits (a sentence or a tool call, so somewhat
+later than the first token). Each row says which source it used.
+
+**Differs from the plan.** (1) The plan names only the three s2s lines and the brain JSON.
+The report also reads the httpx POST, "Response done" and handler-chunk lines, because the
+chain needs a brain request and a response done, and the 2026-11-26 brain.log timing
+records have no timestamp, so they cannot be put on the s2s clock at all; for that run the
+report works from s2s.log alone. (2) `familiar_brain/cli.py` (`gate_report`, not in the
+plan's file list) parsed each brain log line as bare JSON and would have silently found no
+latency once lines carry a time prefix. It now parses the JSON after the prefix. (3)
+`tests/fixtures/s2s_turn53.log` is 120 real lines (s2s.log lines 5241 to 5360, 19:05:10.106
+to 19:05:30.772), copied unchanged. No player name from `config/players.txt` appears in it,
+so nothing was scrubbed (the name in Rocky's reply is a character, not on that list). It keeps
+the long dash speech_to_speech itself writes in its "Response done" lines, because the
+parser has to match the real format. `tests/fixtures/brain_turn53.log` is the
+matching brain.log stretch (lines 1893 to 1928); the test passes it in to show untimed
+records are skipped, not misread. (4) The run_s2s first-delta line matches s2s's
+`TextDelta` provider event by class name. A first version matched SDK
+`response.output_text.delta` events, passed a fake-based test, and would never have fired
+live: `ResponsesApiModelHandler._iter_stream_events` yields its own `TextDelta`,
+`ToolCall` objects. Checked against the real speech_to_speech 1.0.0 handler in the WSL
+s2s venv with a local fake brain: one line per stream.
+
+**The "Rocky, are you ready?" turn (turn_53).** The report on the fixture matches the
+plan's expectation: 2 cancellations (19:05:16.018 and 19:05:20.745), speech_end
+19:05:19.386, final transcript +2.664 s, brain request +2.795 s, first token +4.778 s
+(handler chunk), response done +5.592 s. Both cancellations threw away replies to the
+table talk before the question (the brain answered those lines IGNORE), and turn_53 also
+holds one "stale speculative turn" LLM cancel. Measured from the last soft-end, the end of
+the question itself (19:05:21.695), response done is 3.283 s later.
+
+**Before numbers, full 2026-11-26 run** (`data/logs/20261126-185149`, s2s.log only, first
+token from the handler-chunk line): 10 addressed turns, speech_end to first token
+p50 3.306 s, p90 8.332 s; speech_end to response done p50 4.218 s, p90 8.444 s;
+11 cancellations inside those 10 turns. brain.log holds 16 ADDRESSED records; the other 6
+never reached a "Response done" with input tokens, and their records carry no timestamp,
+so the report cannot place them. Lane rule: these numbers are recorded here, not in the
+before-and-after table, which Task 13 fills.
+
+**Tests added.** `tests/test_timing.py::test_first_token_recorded_once`,
+`tests/test_latency_report.py::test_latency_report_on_fixture`,
+`tests/test_latency_report.py::test_latency_report_prefers_timestamped_brain_and_delta_lines`,
+`tests/test_latency_report.py::test_brain_log_format_round_trips`,
+`tests/test_app_integration.py::test_addressed_turn_records_first_token_ms`,
+`tests/test_app_integration.py::test_create_app_timestamps_the_brain_log`,
+`tests/test_run_s2s.py::test_first_text_delta_is_logged_once_per_stream`,
+`tests/test_cli_label_report.py::test_gate_report_reads_timestamped_brain_log`.
+
+**Test runs.** The new tests plus the existing files for the changed modules (`test_timing`,
+`test_latency_report`, `test_run_s2s`, `test_cli_label_report`, `test_app_integration`,
+`test_app_expression`, `test_app_knowledge`, `test_app_learning`, `test_app_sight`,
+`test_companion_ui`): 114 passed, 3 skipped (the WSL-only s2s package tests).
+
 <!-- end of lane B section -->
 
 ### Lane C: expression and voice (Tasks 10 to 12)

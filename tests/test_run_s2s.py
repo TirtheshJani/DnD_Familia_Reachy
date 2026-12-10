@@ -446,3 +446,37 @@ def test_pool_watchdog_keeps_running_after_a_poll_error(monkeypatch, caplog) -> 
         run_s2s.watch_pool("http://127.0.0.1:9/v1/pool", max_drain_s=45.0, interval_s=0.01, exit_fn=fake_exit)
     assert codes == [run_s2s.WEDGED_EXIT_CODE]
     assert any("poll failed" in r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+
+
+def test_first_text_delta_is_logged_once_per_stream(caplog: pytest.LogCaptureFixture) -> None:
+    """latency_report.py reads this line: the first word the brain sent, on s2s's own clock."""
+
+    # The shapes ResponsesApiModelHandler._iter_stream_events yields in speech_to_speech
+    # 1.0.0 (LLM/base_openai_compatible_language_model.py): its own provider events, not
+    # the SDK's response.* events.
+    class TextDelta:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+    class ToolCall:
+        item = None
+
+    class FakeLM:
+        client = SimpleNamespace(max_retries=0)
+
+        def _request(self, api_input: object, optional_kwargs: dict) -> object:
+            return SimpleNamespace(close=lambda: None)
+
+        def _iter_stream_events(self, api_response: object):
+            yield ToolCall()  # a preface gesture
+            yield TextDelta("")
+            yield TextDelta("Yes")
+            yield TextDelta(", master.")
+
+    run_s2s.patch_responses_request(FakeLM)
+    caplog.set_level("INFO", logger="run_s2s")
+    lm = FakeLM()
+    for _ in range(2):  # two requests, one line each
+        assert len(list(lm._iter_stream_events(lm._request([], {})))) == 4
+    lines = [r.getMessage() for r in caplog.records if "first text delta" in r.getMessage()]
+    assert len(lines) == 2 and all(run_s2s.FIRST_DELTA_RE.search(m) for m in lines)

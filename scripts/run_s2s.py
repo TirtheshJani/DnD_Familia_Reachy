@@ -11,7 +11,8 @@ In speech-to-speech 1.0.0:
    lacks its output, with no timeout, so one robot gesture result the app never sends
    silences the familiar until reconnect.
 4. One brain request could hold the LLM thread for about a minute: the SDK retried a
-   timed-out request twice and nothing bounded a slow stream.
+   timed-out request twice and nothing bounded a slow stream. The same wrapper logs when
+   the first spoken word arrives, for scripts/latency_report.py.
 5. A wedged handler leaves its pool unit "stuck" forever while /v1/pool still answers 200,
    so every reconnect gets session_limit_reached. A watchdog thread exits with code 70
    so start_all.sh restarts s2s.
@@ -46,6 +47,8 @@ DEFAULT_MAX_TURN_AUDIO_S = 30.0
 DEFAULT_MAX_TURN_REVISIONS = 8
 DEFAULT_LLM_DEADLINE_S = 20.0
 KOKORO_VOICE_RE = re.compile(r"^[abefhijpz][fm]_[a-z][a-z0-9_]*$")
+# Logged once per brain request at its first spoken word; scripts/latency_report.py reads it.
+FIRST_DELTA_RE = re.compile(r"LLM first text delta after (?P<s>[0-9.]+) s")
 # Robot-side tools that only move Rocky (robot_profile/familiar/profile.md, app.py
 # GESTURE_TOOLS). An unanswered call to one of these must not block later turns.
 ROBOT_GESTURE_TOOLS = frozenset({"play_emotion", "stop_emotion", "head_tracking", "move_head", "idle_do_nothing"})
@@ -248,10 +251,17 @@ def patch_responses_request(lm_cls: type[Any]) -> bool:
         timer = threading.Timer(deadline_s, expire)
         timer.daemon = True
         timer.start()
+        started = time.perf_counter()
+        first_delta = True
         try:
             for event in orig_iter(self, api_response):
                 if expired.is_set():
                     break
+                # s2s's own TextDelta provider event, matched by name so this file imports
+                # nothing from speech_to_speech at load time.
+                if first_delta and type(event).__name__ == "TextDelta" and getattr(event, "text", ""):
+                    first_delta = False
+                    logger.info("LLM first text delta after %.3f s", time.perf_counter() - started)
                 yield event
         except Exception as exc:
             if expired.is_set():
