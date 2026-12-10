@@ -21,6 +21,11 @@ class Upstream:
     classify_slot: int
     classify_timeout_s: float
     classify_cooldown_s: float = 30.0
+    # llama slot for the session summariser and campaign memory (LLMClient.complete).
+    # Two requests pinned to one slot corrupt each other, so it must differ from
+    # generate_slot and classify_slot, and start_all.sh runs -np 3 to have it. Defaulted
+    # so a brain.toml written before it existed still loads.
+    summary_slot: int = 2
 
 
 @dataclass(frozen=True)

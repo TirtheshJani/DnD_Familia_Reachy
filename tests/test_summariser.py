@@ -121,7 +121,7 @@ def test_summarise_session_drops_lines_naming_players(tmp_path):
 
 
 # Long sessions: map-reduce over windows (deviation P18). A four hour session is about
-# 115k characters after de-duplication and llama-server gives each slot about 16k tokens.
+# 115k characters after de-duplication and llama-server gives each slot 12288 tokens.
 
 import math  # noqa: E402
 

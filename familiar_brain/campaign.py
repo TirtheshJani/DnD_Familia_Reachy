@@ -44,7 +44,7 @@ log = logging.getLogger("familiar.campaign")
 CAMPAIGN_FILE = "campaign-memory.md"
 PREV_FILE = "campaign-memory.prev.md"
 # About 1500 tokens. Small enough that the merge (memory, one session summary, prompt and
-# reply) stays under 7k tokens of a 16k slot, and that the whole of it is about ten
+# reply) stays under 7k tokens of a 12k slot, and that the whole of it is about ten
 # chunks, of which build_context takes the few that match the question. Not more: the
 # prompt budget is max_context_chars 4800 for every corpus together.
 CAMPAIGN_CAP = 6000

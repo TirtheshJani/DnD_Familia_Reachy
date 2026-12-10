@@ -82,12 +82,12 @@ _MOOD_WORD = re.compile(r"[a-z]+")
 
 class LLMClient:
     def __init__(self, *, base_url: str, classify_slot: int, classify_timeout_s: float,
-                 generate_slot: int = 0, classify_cooldown_s: float = 30.0,
+                 summary_slot: int = 2, classify_cooldown_s: float = 30.0,
                  clock: Callable[[], float] = time.monotonic):
         self.base_url = base_url.rstrip("/")
         self.classify_slot = classify_slot
         self.classify_timeout_s = classify_timeout_s
-        self.generate_slot = generate_slot
+        self.summary_slot = summary_slot
         self.classify_cooldown_s = classify_cooldown_s
         self._clock = clock
         self._slot1_lock = threading.Lock()
@@ -104,7 +104,7 @@ class LLMClient:
             self._slot1_cooldown_until = self._clock() + self.classify_cooldown_s
 
     def complete(self, messages: list[dict], max_tokens: int = 1200) -> str:
-        """One non-streaming completion on the generate slot, for the session summariser.
+        """One non-streaming completion on the summary slot, for the session summariser.
 
         No timeout as tight as classify's: this runs in a background thread after the
         session has ended, so a slow answer costs nobody anything. reasoning_effort is
@@ -113,9 +113,12 @@ class LLMClient:
         A reply stopped at max_tokens raises rather than coming back as if whole: a summary
         or campaign memory cut off there has lost its last headings (Open threads, Loot),
         and once written it marks the session learnt, so it would never be retried.
+
+        Never the generate slot: two requests pinned to one slot corrupt each other, and a
+        summary sharing slot 0 with a streamed tool-calling turn came back as dice talk.
         """
         body = {"messages": messages, "max_tokens": max_tokens, "temperature": 0.2,
-                "stream": False, "id_slot": self.generate_slot, "reasoning_effort": "none"}
+                "stream": False, "id_slot": self.summary_slot, "reasoning_effort": "none"}
         r = requests.post(f"{self.base_url}/chat/completions", json=body, timeout=300)
         r.raise_for_status()
         choice = r.json()["choices"][0]

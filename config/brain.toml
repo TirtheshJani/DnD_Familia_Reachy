@@ -6,6 +6,9 @@ port = 8090
 base_url = "http://127.0.0.1:8080/v1"
 generate_slot = 0
 classify_slot = 1
+# Summariser and campaign memory get their own slot: sharing slot 0 with a live reply
+# corrupts both. Needs llama-server -np 3 (scripts/start_all.sh).
+summary_slot = 2
 classify_timeout_s = 1.5
 classify_cooldown_s = 30
 

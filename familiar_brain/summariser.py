@@ -133,11 +133,11 @@ class Purged(Exception):
     """The session was purged while it was being summarised. The result is dropped."""
 
 
-# The most transcript one call is sent. llama-server runs -np 2 -c 32768, so a slot holds
-# about 16k tokens. At the usual estimate of 4 characters a token this is 6k tokens; with
+# The most transcript one call is sent. llama-server runs -np 3 -c 36864, so a slot holds
+# 12288 tokens. At the usual estimate of 4 characters a token this is 6k tokens; with
 # the prompt (about 150) and the reply (max_tokens 1200) a call needs about 7.4k, and
 # still under 9.5k if the transcript tokenises as badly as 3 characters a token (names,
-# misheard words). That keeps every call well under 12k with room to spare in the slot.
+# misheard words). That keeps every call under the slot's 12288 with room to spare.
 # A four hour session is about 115k characters de-duplicated (the 21 minutes logged on
 # 2026-09-16 were 10067), so about five windows; a session that fits takes one call.
 WINDOW_CHARS = 24_000

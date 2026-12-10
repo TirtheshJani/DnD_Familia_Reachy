@@ -181,8 +181,11 @@ TAP_PID=""
 
 # Launch llama-server, familiar-brain, and speech-to-speech IN PARALLEL so Companion UI opens
 # in ~12-15s while Gemma 4 and Parakeet+Kokoro load concurrently (~55-65s faster cold boot).
+# Three slots, 12288 tokens each: 0 live replies, 1 classifier, 2 summariser (brain.toml
+# [upstream]). Two requests on one slot corrupt each other. 36864, not 32768: a summary
+# merge is up to about 10.3k tokens and 32768 / 3 is only 10922.
 log_to llama "$LLAMA_BIN" -hf "$MODEL" ${MMPROJ_ARGS:---mmproj-auto} \
-  -np 2 -c 32768 -fa on -ctk q8_0 -ctv q8_0 --swa-full \
+  -np 3 -c 36864 -fa on -ctk q8_0 -ctv q8_0 --swa-full \
   --jinja --reasoning off --reasoning-effort none \
   --port 8080 --host 127.0.0.1 &
 LLAMA_PID=$!
