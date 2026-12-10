@@ -266,36 +266,75 @@ def with_instructions_and_tools(req: dict, *, instructions: str, extra_tools: li
 # Text-to-speech reads whatever the model writes. On 2026-11-26 Rocky said aloud
 # "(Rocky remains motionless, observing the sudden surge in vocal volume and kinetic
 # energy.)" and "Telepathically, I signal my readiness, Brokk."
-_STAGE = re.compile(r"\([^()]*\)|\*[^*]*\*")
-_UNCLOSED = re.compile(r"[(*][^()*]*$")
+_PAREN = re.compile(r"\([^()]*\)")
+_STARS = re.compile(r"\*+")
+# Up to this many words between asterisks is emphasis ("Do *not* open that door") and
+# keeps its words; a longer span is a stage direction ("*whirs softly and settles back*").
+MAX_EMPHASIS_WORDS = 3
 _TELEPATHIC = re.compile(r"^\s*telepathically\b[,.:]?\s*", re.IGNORECASE)
 _SPACE_BEFORE_PUNCT = re.compile(r"\s+([.,!?;:])")
 _SPACES = re.compile(r"\s{2,}")
 
 
+def _blank_parens(text: str) -> str:
+    """Every closed parenthesis, nested ones included, as spaces of the same length, so
+    positions in the text still line up with the original."""
+    while True:
+        blanked = _PAREN.sub(lambda m: " " * len(m.group()), text)
+        if blanked == text:
+            return text
+        text = blanked
+
+
+def _is_delimiter(text: str, m: re.Match) -> bool:
+    """A run of asterisks opens or closes a span unless it has whitespace (or the end of
+    the text) on both sides, as in "5 * 3" or a bullet."""
+    before = text[m.start() - 1] if m.start() else " "
+    after = text[m.end()] if m.end() < len(text) else " "
+    return not (before.isspace() and after.isspace())
+
+
+def _unstar(text: str) -> str:
+    """Asterisk spans paired left to right: a short one unwrapped to its words, a longer
+    one dropped. A last opener with no closer is left as it is."""
+    delims = [m for m in _STARS.finditer(text) if _is_delimiter(text, m)]
+    out, last = [], 0
+    for opener, closer in zip(delims[::2], delims[1::2]):
+        inner = text[opener.end():closer.start()]
+        out += [text[last:opener.start()], inner if len(inner.split()) <= MAX_EMPHASIS_WORDS else " "]
+        last = closer.end()
+    out.append(text[last:])
+    return "".join(out)
+
+
 def clean_spoken(text: str) -> str:
-    """The words of a reply that are meant to be heard: parenthesised and asterisked
-    stage directions dropped (an unclosed one to the end of the text), and a leading
-    "Telepathically," dropped. "" when nothing is left."""
-    text = _UNCLOSED.sub("", _STAGE.sub(" ", text))
-    text = _TELEPATHIC.sub("", text)
+    """The words of a reply that are meant to be heard: parenthesised stage directions
+    dropped (nested ones too, and an unclosed one to the end of the text), asterisk spans
+    of more than MAX_EMPHASIS_WORDS words dropped and shorter ones unwrapped, and a
+    leading "Telepathically," dropped. "" when nothing is left."""
+    text = _blank_parens(text)
+    open_paren = text.find("(")
+    if open_paren >= 0:
+        text = text[:open_paren]
+    text = _TELEPATHIC.sub("", _unstar(text))
     text = _SPACE_BEFORE_PUNCT.sub(r"\1", text)
     return _SPACES.sub(" ", text).strip()
 
 
 def _safe_end(text: str) -> int:
-    """Where the first still-open "(" or "*" starts; the text before it can be spoken."""
-    paren_at, depth, star_at = None, 0, None
-    for i, ch in enumerate(text):
-        if ch == "(":
-            if depth == 0:
-                paren_at = i
-            depth += 1
-        elif ch == ")" and depth:
-            depth -= 1
-        elif ch == "*":
-            star_at = i if star_at is None else None
-    return min((i for i in (paren_at if depth else None, star_at) if i is not None), default=len(text))
+    """How much of the streamed text clean_spoken can already clean for good: up to the
+    first unclosed "(", an asterisk span still open, or an asterisk run at the very end
+    (the next character decides whether it opens anything)."""
+    blanked = _blank_parens(text)
+    end = blanked.find("(")
+    blanked = blanked if end < 0 else blanked[:end]
+    opener = None
+    for m in _STARS.finditer(blanked):
+        if m.end() == len(text):
+            return m.start() if opener is None else opener
+        if _is_delimiter(blanked, m):
+            opener = m.start() if opener is None else None
+    return len(blanked) if opener is None else opener
 
 
 class SpokenFilter:

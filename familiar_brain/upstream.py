@@ -10,7 +10,7 @@ from typing import Iterator
 import requests
 
 from familiar_brain import tools
-from familiar_brain.responses_api import CAMERA_TOOL, sse
+from familiar_brain.responses_api import CAMERA_TOOL, clean_spoken, sse
 
 MAX_TOOL_ROUNDS = 3
 
@@ -102,8 +102,9 @@ class Upstream:
         """Yield SSE frames for the client. Brain tools are executed here and hidden from the client.
 
         must_speak: the turn was addressed to the familiar, so it must not end without
-        words. When the model's turn completes with no text and no camera call (whose
-        words come on the sight continuation), its response.completed is held back and
+        words. When the model's turn completes with no text that survives clean_spoken
+        (a reply that is only a stage direction is spoken as nothing) and no camera call
+        (whose words come on the sight continuation), its response.completed is held back and
         the model is asked once more with no tools offered, keeping any brain tool
         results already in the body. Measured on the live model on 2026-09-16: with no
         tools, 8 of 8 addressed lines got words, and 3 of 3 reported a roll result that
@@ -112,6 +113,7 @@ class Upstream:
         """
         body = copy.deepcopy(req)
         last_response_id: str | None = None
+        said = ""  # every text delta of the turn, to see what clean_spoken leaves of it
         answered = asked_again = False
         rounds = 0
         while rounds <= MAX_TOOL_ROUNDS:
@@ -139,13 +141,13 @@ class Upstream:
                     if etype == "response.completed":
                         if pending:
                             break  # do not forward completion yet; we have a round trip to do
-                        if must_speak and not answered and not asked_again:
+                        if must_speak and not answered and not asked_again and not clean_spoken(said):
                             ask_again = True
                             break  # hold the completion back; the client ends the turn on it
                         yield sse(ev)
                         return
-                    if etype == "response.output_text.delta" and str(ev.get("delta") or "").strip():
-                        answered = True
+                    if etype == "response.output_text.delta":
+                        said += str(ev.get("delta") or "")
                     elif (etype == "response.output_item.done" and item.get("type") == "function_call"
                           and item.get("name") == CAMERA_TOOL):
                         answered = True

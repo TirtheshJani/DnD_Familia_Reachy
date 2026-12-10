@@ -578,6 +578,9 @@ def _make_reply_lm_cls():
         def process(self, items):
             yield from items
 
+        def on_session_end(self) -> None:
+            pass
+
     return FakeLMOutputProcessor
 
 
@@ -591,9 +594,13 @@ def reply_stack(tmp_path, monkeypatch: pytest.MonkeyPatch):
 
     persona = tmp_path / "persona.yaml"
     persona.write_text("name: Rocky\naliases: [rocky, rocki]\n", encoding="utf-8")
+    lexicon = tmp_path / "lexicon.tsv"
+    lexicon.write_text("Rocky\tRockie|Rocki|Roggy\nBrokk\tBrock\n", encoding="utf-8")
     real = (Path(run_s2s._REPO_ROOT) / "config" / "brain.toml").read_text(encoding="utf-8")
+    real = re.sub(r'(?m)^persona = ".*"$', f'persona = "{persona.as_posix()}"', real)
+    real = re.sub(r'(?m)^lexicon = ".*"$', f'lexicon = "{lexicon.as_posix()}"', real)
     toml = tmp_path / "brain.toml"
-    toml.write_text(re.sub(r'(?m)^persona = ".*"$', f'persona = "{persona.as_posix()}"', real), encoding="utf-8")
+    toml.write_text(real, encoding="utf-8")
     monkeypatch.setattr(run_s2s, "DEFAULT_BRAIN_TOML", toml, raising=False)
     monkeypatch.delenv("FAMILIAR_BARGE_IN_AFTER_S", raising=False)
     monkeypatch.delenv("FAMILIAR_BARGE_IN_MIN_MS", raising=False)
@@ -711,7 +718,67 @@ def test_protection_ends_when_the_table_finishes_a_new_line(reply_stack) -> None
 
 def test_persona_names_come_from_the_persona_brain_toml_names(reply_stack) -> None:
     reply_stack()
-    assert run_s2s.persona_names(run_s2s.DEFAULT_BRAIN_TOML) == ("Rocky", "rocky", "rocki")
+    # Name and aliases, then the lexicon's misheard spellings of them that the gate
+    # also accepts (config/lexicon.tsv, "Roggy" from 2026-11-26).
+    assert run_s2s.persona_names(run_s2s.DEFAULT_BRAIN_TOML) == ("Rocky", "rocky", "rocki", "rockie", "roggy")
+
+
+def test_a_misheard_name_the_gate_accepts_still_cancels(reply_stack, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAMILIAR_BARGE_IN_AFTER_S", "60")
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    q.put(_PartialTranscriptionEvent("Roggy, stop.", turn_id="turn_2", turn_revision=0))
+    assert [s.interrupt_response for s in _speech_starts(_drain(q))] == [False, True]
+
+
+def test_an_unrelated_finished_line_keeps_a_later_held_start_able_to_cancel(
+        reply_stack, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Crosstalk starts turn_2, other speech starts turn_3 before turn_2's transcript is
+    # in. turn_2 finishing must not drop turn_3's held start: it can still barge in.
+    monkeypatch.setenv("FAMILIAR_BARGE_IN_AFTER_S", "60")
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    q.put(_SpeechStartedEvent(audio_start_ms=3000, turn_id="turn_3", turn_revision=0))
+    q.put(_TranscriptionCompletedEvent("pass me the dice", turn_id="turn_2", turn_revision=0))
+    q.put(_PartialTranscriptionEvent("rocky stop", turn_id="turn_3", turn_revision=0))
+    starts = _speech_starts(_drain(q))
+    assert [(s.turn_id, s.interrupt_response) for s in starts] == [
+        ("turn_2", False), ("turn_3", False), ("turn_3", True)]
+
+    # By length too, once the grace has passed.
+    monkeypatch.setenv("FAMILIAR_BARGE_IN_AFTER_S", "0")
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    q.put(_SpeechStartedEvent(audio_start_ms=3000, turn_id="turn_3", turn_revision=0))
+    q.put(_TranscriptionCompletedEvent("pass me the dice", turn_id="turn_2", turn_revision=0))
+    list(vad.process({"active_ms": 900}))
+    assert [(s.turn_id, s.interrupt_response) for s in _speech_starts(_drain(q))] == [
+        ("turn_2", False), ("turn_3", False), ("turn_3", True)]
+
+
+def test_a_finished_line_naming_rocky_cancels_even_when_a_later_start_is_held(
+        reply_stack, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAMILIAR_BARGE_IN_AFTER_S", "60")
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    q.put(_SpeechStartedEvent(audio_start_ms=3000, turn_id="turn_3", turn_revision=0))
+    q.put(_TranscriptionCompletedEvent("Rocky, stop.", turn_id="turn_2", turn_revision=0))
+    assert [s.interrupt_response for s in _speech_starts(_drain(q))] == [False, False, True]
+
+
+def test_a_reply_released_after_session_end_does_not_protect_the_next_session(reply_stack) -> None:
+    # The VAD clears the guard first; a first TTSInput still waiting in the LM output
+    # processor then arrives, and only that processor's own session end comes after it.
+    vad, lm, q = reply_stack()
+    vad.on_session_end()
+    _start_reply(lm, turn_id="turn_1", key="resp_stale")
+    lm.on_session_end()
+    vad._current_turn_id = "turn_1"
+    assert vad._should_reopen_current_turn(1000) is True
 
 
 def test_barge_in_thresholds_come_from_brain_toml(reply_stack) -> None:
