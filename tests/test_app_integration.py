@@ -579,7 +579,8 @@ def test_clean_spoken_strips_stage_directions():
     assert clean_spoken("(Rocky remains motionless, observing the sudden surge in vocal volume\n"
                         "and kinetic energy.)") == ""
     assert clean_spoken("Telepathically, I signal my readiness, Brokk.") == "I signal my readiness, Brokk."
-    assert clean_spoken("*whirs softly* A twelve, Brokk.") == "A twelve, Brokk."
+    # Asterisks around up to three words are emphasis and keep them ("Do *not* open").
+    assert clean_spoken("*whirs softly and settles back* A twelve, Brokk.") == "A twelve, Brokk."
     assert clean_spoken("A twelve (the gears click), Brokk.") == "A twelve, Brokk."
     assert clean_spoken("A twelve. (I settle back") == "A twelve."
     assert clean_spoken("I am ready.") == "I am ready."
@@ -600,10 +601,26 @@ def test_clean_spoken_handles_split_delta(env):
     assert _spoken(resp) == "I signal my readiness, Brokk."
 
 
+def test_stage_direction_only_reply_is_asked_again_for_words(env):
+    """An addressed turn must not end without words (upstream must_speak), and a reply
+    that is only a stage direction has none once cleaned."""
+    client, fake, _tmp, app = env
+    client.post("/api/session/start")
+    fake.responses_events.extend([_reply(["(Understudy remains", " motionless, observing.)"]),
+                                  _reply(["Wait for", " the door."])])
+    resp = _turn(client, [_msg("user", "Understudy, what now?")])
+    assert _spoken(resp) == "Wait for the door."
+    assert _message_texts(resp) == ["Wait for the door."]
+    assert len([r for r in fake.requests if r["path"].endswith("/responses")]) == 2
+    assert app.extensions["brain_state"].last_spoke_at is not None
+
+
 def test_stage_direction_only_reply_is_spoken_as_nothing(env):
     client, fake, _tmp, app = env
     client.post("/api/session/start")
-    fake.responses_events.append(_reply(["(Understudy remains", " motionless, observing.)"]))
+    # Asked again, the model still answers with nothing but a stage direction.
+    fake.responses_events.extend([_reply(["(Understudy remains", " motionless, observing.)"]),
+                                  _reply(["(Understudy stays still.)"])])
     resp = _turn(client, [_msg("user", "Understudy, what now?")])
     assert "response.output_text.delta" not in _types(resp)
     assert _message_texts(resp) == []

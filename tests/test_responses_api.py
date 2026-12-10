@@ -229,3 +229,102 @@ def test_history_compaction_is_its_own_kind_even_when_it_quotes_the_greeting():
     req = {"input": [{"role": "system", "content": "You are a conversation memory compressor."},
                      {"role": "user", "content": transcript}]}
     assert continuation_kind(req) == "compaction"
+
+
+# --- clean_spoken: what text-to-speech hears (Task 12, whole-branch review) ---
+
+def _streamed(text: str, step: int = 1) -> str:
+    """The text SpokenFilter lets through when the reply arrives a few characters at a time."""
+    from familiar_brain.responses_api import SpokenFilter
+
+    filt = SpokenFilter()
+    out = [filt.feed(text[i:i + step]) for i in range(0, len(text), step)]
+    return "".join(out) + filt.flush()
+
+
+def test_short_asterisk_emphasis_keeps_its_words():
+    """Markdown emphasis is not a stage direction. Deleting it turned "Do *not* open that
+    door" into "Do open that door"."""
+    from familiar_brain.responses_api import clean_spoken
+
+    assert clean_spoken("Do *not* open that door, Brokk.") == "Do not open that door, Brokk."
+    assert clean_spoken("I would *never* trust him.") == "I would never trust him."
+    assert clean_spoken("*Never* trust him.") == "Never trust him."
+    assert clean_spoken("That is **very** bad.") == "That is very bad."
+    assert clean_spoken("It is *far too* late.") == "It is far too late."
+
+
+def test_long_asterisk_and_nested_parenthesised_directions_are_dropped():
+    from familiar_brain.responses_api import clean_spoken
+
+    assert clean_spoken("*whirs softly and settles back on the table* A twelve, Brokk.") == "A twelve, Brokk."
+    assert clean_spoken("Sure (laughs (quietly)) okay.") == "Sure okay."
+    assert clean_spoken("A twelve (the gears (all of them) click), Brokk.") == "A twelve, Brokk."
+
+
+def test_a_lone_or_unclosed_asterisk_is_literal():
+    """A '*' with space on both sides (multiplication, a bullet) opens nothing, and one
+    still open when the reply ends is kept, so the words after it are not lost."""
+    from familiar_brain.responses_api import clean_spoken
+
+    assert clean_spoken("Five times 3 is 15, so 5 * 3 = 15. Good luck.") == "Five times 3 is 15, so 5 * 3 = 15. Good luck."
+    assert clean_spoken("I rolled 5 * 3. Done.") == "I rolled 5 * 3. Done."
+    assert clean_spoken("You rolled 2*6, twelve.") == "You rolled 2*6, twelve."
+    assert clean_spoken("Options:\n* Fight\n* Flee") == "Options:\n* Fight\n* Flee"
+
+
+def test_star_inside_a_word_or_number_is_literal_even_with_a_later_span():
+    """A '*' between letters or digits cannot open or close a span, so a later asterisk
+    does not pair with it. Pairing turned "2d6*2" into "2d62" and left "Never*"."""
+    from familiar_brain.responses_api import clean_spoken
+
+    assert clean_spoken("Deal 2d6*2 damage. *Never* flee.") == "Deal 2d6*2 damage. Never flee."
+    assert clean_spoken("I rolled 2*6 and you *nod*") == "I rolled 2*6 and you nod"
+    assert clean_spoken("*whirs (softly)* A twelve.") == "whirs A twelve."
+    for text in ("Deal 2d6*2 damage. *Never* flee.", "I rolled 2*6 and you *nod*"):
+        for step in (1, 3, 7):
+            assert _streamed(text, step) == clean_spoken(text), (text, step)
+
+
+def test_streamed_reply_matches_clean_spoken():
+    """SpokenFilter holds text by the same rules, so what streams out is the cleaned reply."""
+    from familiar_brain.responses_api import clean_spoken
+
+    for text in ("Do *not* open that door, Brokk.",
+                 "Sure (laughs (quietly)) okay.",
+                 "Five times 3 is 15, so 5 * 3 = 15. Good luck.",
+                 "You rolled 2*6, twelve.",
+                 "(a *b* c) Fine. *whirs softly and settles back on the table* A twelve.",
+                 "*a (b)* then (x*) y *z* end",
+                 "A twelve. (I settle back",
+                 "Options:\n* Fight\n* Flee"):
+        for step in (1, 3, 7):
+            assert _streamed(text, step) == clean_spoken(text), (text, step)
+
+
+def test_an_unclosed_paren_cuts_only_when_it_opens_a_direction():
+    """An unclosed '(' drops the rest only when a word follows it, as in a stage direction
+    cut off at the end ("(I settle back"). An emoticon ':(' or ';(' and a '(' followed by a
+    space or by nothing are literal, so the words after them are still spoken."""
+    from familiar_brain.responses_api import clean_spoken
+
+    assert clean_spoken("A twelve. (I settle back") == "A twelve."
+    assert clean_spoken("Hmm :( that hurts. Run!") == "Hmm:( that hurts. Run!"
+    assert clean_spoken("Oh ;( no. Run!") == "Oh;( no. Run!"
+    assert clean_spoken("Roll a 3 ( or higher. Run!") == "Roll a 3 ( or higher. Run!"
+    assert clean_spoken("Run! (") == "Run! ("
+    for text in ("Hmm :( that hurts. Run!", "Roll a 3 ( or higher. Run!", "Run! (",
+                 "A twelve. (I settle back", "Hmm :( sad (sighs) okay.",
+                 # A literal "(" never pairs with a later ")" (found by fuzzing).
+                 "Hmm :( that hurts ) okay.", ";(;:())", "Roll ( or not ) now."):
+        for step in (1, 3, 7):
+            assert _streamed(text, step) == clean_spoken(text), (text, step)
+
+
+def test_star_inside_an_open_parenthesis_holds_nothing_extra():
+    """An unpaired '*' inside a parenthesis that later closes must not hold the rest."""
+    from familiar_brain.responses_api import SpokenFilter
+
+    filt = SpokenFilter()
+    assert filt.feed("Yes (2 * 3) ") == "Yes"
+    assert filt.feed("is six. ") == " is six."

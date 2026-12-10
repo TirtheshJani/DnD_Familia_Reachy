@@ -195,21 +195,46 @@ def patch_lm_output_processor(lm_proc_cls: type[Any]) -> bool:
 
     committing_process._familiar_commit_patched = True  # type: ignore[attr-defined]
     lm_proc_cls.process = committing_process
+
+    orig_session_end = getattr(lm_proc_cls, "on_session_end", None)
+    if orig_session_end is not None:
+        @functools.wraps(orig_session_end)
+        def reply_aware_session_end(self: Any) -> Any:
+            # The VAD clears the guard when the session ends, but a reply's first
+            # TTSInput can still be released after that and arm it again. This handler
+            # sees SESSION_END after every output queued before it.
+            guard = getattr(getattr(self, "text_output_queue", None), "_familiar_reply_guard", None)
+            if guard is not None:
+                guard.clear()
+            return orig_session_end(self)
+
+        lm_proc_cls.on_session_end = reply_aware_session_end
     return True
 
 
 def persona_names(config_path: Path | str) -> tuple[str, ...]:
-    """The persona's name and aliases, from the persona file brain.toml names (the same
-    names the brain's gate listens for). Empty, with a warning, if either file is unreadable."""
+    """The persona's name and aliases, from the persona file brain.toml names, then the
+    lexicon's misheard spellings of them ("Roggy"), which the brain corrects before its
+    gate listens. Empty, with a warning, if brain.toml or the persona file is unreadable."""
     try:
         from familiar_brain.config import load_config
         from familiar_brain.persona import load_persona  # needs PyYAML in the s2s venv
 
-        persona = load_persona(Path(_REPO_ROOT, load_config(config_path).paths.persona))
+        paths = load_config(config_path).paths
+        persona = load_persona(Path(_REPO_ROOT, paths.persona))
     except Exception as exc:
         logger.warning("reply protection: no persona names (%s); only long speech can cut a reply off", exc)
         return ()
-    return (persona.name, *persona.aliases)
+    names = (persona.name, *persona.aliases)
+    try:
+        from familiar_brain.lexicon import Lexicon  # stdlib only
+
+        variants = Lexicon.load(Path(_REPO_ROOT, paths.lexicon)).variants
+    except Exception as exc:
+        logger.warning("reply protection: lexicon unreadable (%s); misheard names will not cut a reply off", exc)
+        return names
+    lower = {n.lower() for n in names}
+    return names + tuple(v for v, canon in variants.items() if canon.lower() in lower and v not in lower)
 
 
 def _barge_in_thresholds(config_path: Path | str) -> tuple[float, float]:
@@ -273,11 +298,16 @@ class _ReplyGuard:
                                     item.turn_id, self._turn)
                 elif isinstance(item, (ev.PartialTranscriptionEvent, ev.TranscriptionCompletedEvent)):
                     text = str(getattr(item, "delta", None) or getattr(item, "transcript", "") or "")
-                    if (self._held is not None and item.turn_id == self._held.turn_id
+                    # Any line but the one being answered (which may well name Rocky): an
+                    # earlier held line can finish after a later start was held.
+                    if (self._held is not None and item.turn_id != self._turn
                             and self._name_re is not None and self._name_re.search(text)):
                         barge = self._barge_in_locked("it names Rocky")
-                    elif isinstance(item, ev.TranscriptionCompletedEvent) and text.strip() and item.turn_id != self._turn:
+                    elif (isinstance(item, ev.TranscriptionCompletedEvent) and text.strip()
+                          and item.turn_id != self._turn
+                          and (self._held is None or item.turn_id == self._held.turn_id)):
                         # The table finished a new line; its own response is never protected.
+                        # A held start of other, still running speech keeps its barge-in.
                         self._turn, self._held = None, None
         if barge is not None:
             self._put(barge)
