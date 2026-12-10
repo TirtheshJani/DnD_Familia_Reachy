@@ -1938,15 +1938,51 @@ reply's text marks it as worth protecting. So on that night's traffic this patch
 have saved no logged cancellation. The shorter grace touches more: 1,203 segments ended
 "Smart Turn: incomplete" and each waited 1200 ms, now 800 ms.
 
-**Risk for Task 13 and Task 14: the client cuts the audio itself.** `interrupt_response`
-never reaches the wire, and the realtime service still sends
-`input_audio_buffer.speech_started` for a held start. `reachy_familiar/audio_bridge.py:480-495`
-(the `--native-robot` client) clears the robot's audio buffer and mutes the rest of the
-reply on every `speech_started`, so with that client table talk still silences Rocky on
-the robot, whatever s2s does. I could not read how the Pollen
-`reachy_mini_conversation_app` handles that event (its source is not on this laptop). The
-Task 14 check "Say 'Rocky, are you ready?' while someone else keeps talking" will show it.
-Changing either client is outside this task's files and, for the robot, outside the plan.
+**The client must not hear a held start (review fix).** `interrupt_response` never reaches
+the wire, and `handlers/audio.py:165-213` (`AudioHandler.on_speech_started`) answers every
+`SpeechStartedEvent` with `input_audio_buffer.speech_started`. The `--native-robot` client
+used on 2026-11-26 (`stack.log:7`) treats that as a barge-in:
+`reachy_familiar/audio_bridge.py:478-500` clears the robot's audio buffer, sets
+`_barge_in_muted` and drops every output audio delta until the next `response.created`. So
+the first version still let table talk silence Rocky on the robot, while s2s kept
+generating a reply nobody heard and the latency report showed no cancellation. Now
+`_ReplyGuard.put` marks a held start (`_familiar_held`, a private attribute, so it is not
+serialised), and the new `patch_held_speech_start(audio_handler_cls) -> bool`, applied in
+`apply_s2s_patches()` before any `RealtimeService` exists (the service binds
+`self.audio.on_speech_started` in its constructor, `service.py:321`), wraps
+`AudioHandler.on_speech_started`: it still starts or reuses the input item, and for a
+marked start drops only the `input_audio_buffer.speech_started` event. The barge-in start
+is not marked, so a real interruption still mutes the client, and with the held start kept
+off the wire it is the only `speech_started` the client gets for that speech. s2s's own
+`interrupt_response=False` starts (:806-815) are not marked and still go out. This is a
+second patch function beside `patch_reply_protection`, whose plan signature stays as it
+is. No client and nothing on the robot changed. Checked against the real s2s in WSL: a
+marked start through a real `RealtimeService.dispatch_pipeline_event` produced no server
+event and set the speculative turn; the reopened barge-in start then produced
+`input_audio_buffer.speech_started`.
+
+**Other review points.** (a) Barge-in on a name first seen in a completed transcript does
+not lose the addressed line. In the installed 1.0.0, `TranscriptionNotifier.process` only
+puts `TranscriptionCompletedEvent` on `text_output_queue` and yields nothing
+(`STT/transcription_notifier.py:80-105`); the LLM request is queued by the realtime service
+when the router dispatches that event (`service.py:633-684`). The guard puts the barge-in
+start ahead of the completed event on the same queue, so the router's cancel, which flushes
+`text_prompt_queue` and bumps `cancel_scope`, runs first; its flush of `text_output_queue`
+keeps the completed event (`_keep_user_text_event`) and puts it back at the front, and the
+line's request is then queued under the new generation. A test pins the queue order.
+(b) `persona_names` now imports `familiar_brain.persona` (which needs PyYAML) inside its
+`try`, so a missing module falls back to "no names" with a warning instead of stopping s2s.
+`_barge_in_thresholds` imports only `familiar_brain.config`, which is standard library only
+and in the same package as the unconditional `familiar_brain.stack_health` import, so it is
+left as it was. (c) Protection still lasts until another turn's line completes, a newer
+reply starts, barge-in, or the session ends; the end of playback is only known inside the
+router. With the held start now kept off the wire, speech after the reply has ended no
+longer sends the client a duplicate `speech_started`. (d) The "completed crosstalk line
+ends protection" rule stays: while a reply is protected every speech start goes out with
+`interrupt_response=False`, which would also stop the router from cancelling the pending
+responses of ignored table lines, the normal stitching the plan says must not change. The
+cost, a shorter protected window at a noisy table, is the known gap under "Differs from the
+plan" (3).
 
 **Checked against the real speech_to_speech 1.0.0** in the WSL s2s venv, no models loaded:
 `apply_s2s_patches()` patched the real `VADHandler`. A real `LMOutputProcessor` turned a
@@ -1961,7 +1997,11 @@ read the flag were read, not run.
 `test_named_interruption_still_cancels`, `test_long_interruption_cancels_after_grace`,
 `test_ignored_turn_reopen_unchanged`, `test_protection_ends_when_the_table_finishes_a_new_line`,
 `test_persona_names_come_from_the_persona_brain_toml_names`,
-`test_barge_in_thresholds_come_from_brain_toml`. `tests/test_config.py`:
+`test_barge_in_thresholds_come_from_brain_toml`; from the review fix,
+`test_held_start_sends_no_speech_started_to_the_client`,
+`test_name_in_completed_line_barges_before_the_line`,
+`test_persona_names_survive_an_unimportable_persona_module` and the WSL-only
+`test_real_held_start_sends_no_speech_started_to_the_client`. `tests/test_config.py`:
 `test_barge_in_section_is_optional_with_defaults`, `test_barge_in_section_loads_when_present`.
 `tests/test_start_all_vad_args.py`: `test_start_all_reply_grace_after_an_incomplete_turn`
 (skipped on Windows; run in WSL, failed on the old `start_all.sh`, passes now).
@@ -1976,6 +2016,11 @@ the same way with this change stashed, because they need gitignored notes and se
 this worktree does not have. In WSL with the s2s interpreter (pytest borrowed from the
 brain venv), `tests/test_run_s2s.py` gave 20 passed, which includes the three real-s2s tests
 that are skipped on Windows. `tests/test_start_all_vad_args.py` with the brain venv: 2 passed.
+After the review fix: the held-start and persona tests failed first (missing
+`patch_held_speech_start`; `ModuleNotFoundError` escaping `persona_names`); the queue-order
+test passed at once, as it pins existing behaviour. Then on Windows `test_run_s2s`,
+`test_start_all_vad_args` and `test_config`: 27 passed, 6 skipped; in WSL with the s2s
+interpreter, `tests/test_run_s2s.py`: 24 passed, including the four real-s2s tests.
 
 <!-- end of lane B section -->
 

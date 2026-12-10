@@ -726,3 +726,76 @@ def test_barge_in_thresholds_come_from_brain_toml(reply_stack) -> None:
     list(vad.process({"start": True, "active_ms": 400}))
     list(vad.process({"active_ms": 550}))
     assert [s.interrupt_response for s in _speech_starts(_drain(q))] == [False, True]
+
+
+class _AudioHandler:
+    """The realtime AudioHandler as the wire patch sees it: on_speech_started always
+    answers with input_audio_buffer.speech_started (handlers/audio.py), which the robot
+    clients treat as a barge-in and use to drop the reply's audio."""
+
+    def on_speech_started(self, conn_id: str, event: _SpeechStartedEvent) -> list:
+        return [SimpleNamespace(type="input_audio_buffer.speech_started", item_id=f"item_{event.turn_id}")]
+
+
+def test_held_start_sends_no_speech_started_to_the_client(reply_stack) -> None:
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    q.put(_PartialTranscriptionEvent("rocky stop", turn_id="turn_2", turn_revision=0))
+    held, barge = _speech_starts(_drain(q))
+
+    assert run_s2s.patch_held_speech_start(_AudioHandler) is True
+    assert run_s2s.patch_held_speech_start(_AudioHandler) is False
+    handler = _AudioHandler()
+    # Table talk during the reply: the client must not mute Rocky.
+    assert handler.on_speech_started("conn", held) == []
+    # The barge-in start is a real interruption, so the client hears about it.
+    assert [e.type for e in handler.on_speech_started("conn", barge)] == ["input_audio_buffer.speech_started"]
+    # s2s's own non-interrupting starts (vad_handler.py, delayed short segments) are unchanged.
+    own = _SpeechStartedEvent(turn_id="turn_3", interrupt_response=False)
+    assert [e.type for e in handler.on_speech_started("conn", own)] == ["input_audio_buffer.speech_started"]
+
+
+def test_name_in_completed_line_barges_before_the_line(reply_stack) -> None:
+    # The realtime service queues the LLM request when it dispatches the completed event
+    # (service.py _on_transcription_completed), so the barge-in start must reach the router
+    # first: its cancel then runs before the addressed line is queued, not after.
+    vad, lm, q = reply_stack()
+    _start_reply(lm)
+    list(vad.process({"start": True, "active_ms": 400}))
+    q.put(_TranscriptionCompletedEvent("Rocky?", turn_id="turn_2", turn_revision=0))
+    items = _drain(q)
+    kinds = [(type(i).__name__, getattr(i, "interrupt_response", None)) for i in items]
+    assert kinds == [("_SpeechStartedEvent", False), ("_SpeechStartedEvent", True),
+                     ("_TranscriptionCompletedEvent", None)]
+
+
+def test_persona_names_survive_an_unimportable_persona_module(monkeypatch: pytest.MonkeyPatch,
+                                                              caplog: pytest.LogCaptureFixture) -> None:
+    import sys
+
+    monkeypatch.setitem(sys.modules, "familiar_brain.persona", None)  # import raises ImportError
+    with caplog.at_level("WARNING", logger="run_s2s"):
+        assert run_s2s.persona_names(run_s2s.DEFAULT_BRAIN_TOML) == ()
+    assert any("no persona names" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("speech_to_speech") is None,
+    reason="speech_to_speech package only installed in WSL2 s2s venv",
+)
+def test_real_held_start_sends_no_speech_started_to_the_client() -> None:
+    from speech_to_speech.api.openai_realtime.service import RealtimeService
+    from speech_to_speech.pipeline.events import SpeechStartedEvent
+
+    run_s2s.apply_s2s_patches()
+    service = RealtimeService()
+    conn = service.register()
+
+    held = SpeechStartedEvent(audio_start_ms=1000, turn_id="turn_2", turn_revision=0, interrupt_response=False)
+    held._familiar_held = True  # what _ReplyGuard.put marks
+    assert [e.type for e in service.dispatch_pipeline_event(conn, held)] == []
+    assert service._state(conn).speculative_turn_id == "turn_2"  # the input item still started
+
+    barge = SpeechStartedEvent(audio_start_ms=1000, turn_id="turn_2", turn_revision=0, reopened=True)
+    assert [e.type for e in service.dispatch_pipeline_event(conn, barge)] == ["input_audio_buffer.speech_started"]

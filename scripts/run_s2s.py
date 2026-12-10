@@ -201,10 +201,10 @@ def patch_lm_output_processor(lm_proc_cls: type[Any]) -> bool:
 def persona_names(config_path: Path | str) -> tuple[str, ...]:
     """The persona's name and aliases, from the persona file brain.toml names (the same
     names the brain's gate listens for). Empty, with a warning, if either file is unreadable."""
-    from familiar_brain.config import load_config
-    from familiar_brain.persona import load_persona
-
     try:
+        from familiar_brain.config import load_config
+        from familiar_brain.persona import load_persona  # needs PyYAML in the s2s venv
+
         persona = load_persona(Path(_REPO_ROOT, load_config(config_path).paths.persona))
     except Exception as exc:
         logger.warning("reply protection: no persona names (%s); only long speech can cut a reply off", exc)
@@ -267,6 +267,7 @@ class _ReplyGuard:
                 if isinstance(item, ev.SpeechStartedEvent):
                     if item.interrupt_response:
                         item.interrupt_response = False
+                        item._familiar_held = True  # patch_held_speech_start keeps it off the wire
                         self._held = item
                         logger.info("reply protection: speech on %s kept from cancelling the reply to %s",
                                     item.turn_id, self._turn)
@@ -311,6 +312,7 @@ def patch_reply_protection(vad_cls: type[Any], router_mod: Any) -> bool:
     SpeechStartedEvent.interrupt_response (websocket_router.py, the "speech during
     response" branch), so a held start goes out with it False and a barge-in sends the
     start again with it True. router_mod supplies the event classes the router checks.
+    patch_held_speech_start keeps the held start's speech_started off the wire.
     """
     if getattr(vad_cls.process, "_familiar_reply_patched", False):
         return False
@@ -361,6 +363,35 @@ def patch_reply_protection(vad_cls: type[Any], router_mod: Any) -> bool:
         vad_cls.on_session_end = reply_aware_session_end
     logger.info("reply protection: barge-in after %.1f s and %.0f ms of speech, or on %s",
                 after_s, min_ms, ", ".join(names) or "no names")
+    return True
+
+
+def patch_held_speech_start(audio_handler_cls: type[Any]) -> bool:
+    """Keep a held speech start (see _ReplyGuard.put) from reaching the client.
+
+    The realtime AudioHandler answers every SpeechStartedEvent with
+    input_audio_buffer.speech_started, and the robot clients treat that as a barge-in:
+    they clear the robot's audio buffer and drop the reply's audio until the next
+    response.created (reachy_familiar audio_bridge._handle_server_event). So table talk
+    would still silence Rocky even though s2s no longer cancels the reply. The input item
+    is still started or reused; only that one server event is dropped. The barge-in start
+    is not marked, so a real interruption still mutes the client.
+    """
+    orig = audio_handler_cls.on_speech_started
+    if getattr(orig, "_familiar_held_patched", False):
+        return False
+
+    @functools.wraps(orig)
+    def quiet_held_start(self: Any, conn_id: str, event: Any) -> list[Any]:
+        events = orig(self, conn_id, event)
+        if not getattr(event, "_familiar_held", False):
+            return events
+        logger.info("reply protection: speech_started for %s not sent; the reply keeps playing",
+                    getattr(event, "turn_id", None))
+        return [e for e in events if getattr(e, "type", None) != "input_audio_buffer.speech_started"]
+
+    quiet_held_start._familiar_held_patched = True  # type: ignore[attr-defined]
+    audio_handler_cls.on_speech_started = quiet_held_start
     return True
 
 
@@ -528,6 +559,7 @@ def apply_s2s_patches(
     from speech_to_speech.TTS.kokoro_handler import KokoroTTSHandler  # type: ignore[import-not-found]
     from speech_to_speech.VAD.vad_handler import VADHandler  # type: ignore[import-not-found]
     from speech_to_speech.api.openai_realtime import websocket_router  # type: ignore[import-not-found]
+    from speech_to_speech.api.openai_realtime.handlers.audio import AudioHandler  # type: ignore[import-not-found]
 
     patch_vad_handler(
         VADHandler,
@@ -535,6 +567,7 @@ def apply_s2s_patches(
         max_turn_revisions=max_turn_revisions,
     )
     patch_reply_protection(VADHandler, websocket_router)
+    patch_held_speech_start(AudioHandler)  # before RealtimeService binds on_speech_started
     patch_lm_output_processor(LMOutputProcessor)
     patch_chat_pending_tools(Chat)
     patch_responses_request(ResponsesApiModelHandler)
