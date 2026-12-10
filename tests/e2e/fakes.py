@@ -683,10 +683,12 @@ class FakeReachyServer:
                 self._poll_count += 1
                 if self._poll_count >= self.connect_after_polls:
                     self.backend_connected = True
+            # Key names as Pollen's app 1.2.0 reports them (checked on the robot 2026-11-26).
             return {
                 "backend_connected": self.backend_connected,
-                "host": self.configured_host,
-                "port": self.configured_port,
+                "hf_connection_mode": "local",
+                "hf_direct_host": self.configured_host,
+                "hf_direct_port": self.configured_port,
             }
         if method == "backend.config":
             self.configured_host = params.get("hf_host")
@@ -700,7 +702,7 @@ class FakeReachyServer:
             self.applied_voice = params.get("voice")
             return {"status": "applied", "voice": self.applied_voice}
         if method == "personalities.list":
-            return list(self.personalities)
+            return {"choices": list(self.personalities), "current": self.applied_personality}
         if method == "personalities.save":
             name = str(params.get("name", "familiar"))
             if name not in self.personalities:

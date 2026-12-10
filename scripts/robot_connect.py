@@ -11,12 +11,16 @@ although the daemon's app listing still records Space sha 8d9fe4cc, which is 0.1
 and used REST routes under /api/v1. Nothing here needs SSH:
 
   1. start the app through the daemon if it is not already running, wait for /rpc
-  2. backend.config         local mode, <laptop LAN IP>:8765
-  3. personalities.save     the familiar profile, then profile_tools.save with exactly
-                            robot_profile/familiar/tools.txt, then personalities.apply
-                            with persist so it is selected at the next start too
+  2. personalities.save     the familiar profile, then profile_tools.save with exactly
+                            robot_profile/familiar/tools.txt (each skipped when the robot
+                            already has it), then personalities.apply with persist so it
+                            is selected at the next start too
+  3. backend.config         local mode, <laptop LAN IP>:8765, unless already pointed there
   4. voices.apply           bm_fable (or configured voice), if voices.list offers it
   5. verify conversation.status reports backend_connected == True
+
+The app's conversation restarts at most once per run (see configure), because s2s has
+one session slot and a quick second restart is refused with session_limit_reached.
 
 Run after scripts/start_all.sh prints "Point the robot at", from Windows or WSL:
 
@@ -390,6 +394,23 @@ def _start_app_with_retry(
             sleep(2)
 
 
+def backend_points_here(status: dict, host_ip: str, port: int) -> bool:
+    """True when conversation.status says the app's local backend already targets host_ip:port.
+
+    App 1.2.0 reports the target as hf_connection_mode / hf_direct_host / hf_direct_port.
+    """
+    return (
+        str(status.get("hf_connection_mode") or "").lower() == "local"
+        and status.get("hf_direct_host") == host_ip
+        and str(status.get("hf_direct_port")) == str(port)
+    )
+
+
+def find_profile(choices: Sequence[str]) -> str | None:
+    """The app's name for the familiar profile (user_personalities/familiar), if it exists."""
+    return next((c for c in choices if c == PROFILE or str(c).endswith(f"/{PROFILE}")), None)
+
+
 def configure(
     rpc: Any,
     host_ip: str,
@@ -399,15 +420,20 @@ def configure(
     verify_timeout_s: float = 30.0,
     sleep: Callable[[float], None] = time.sleep,
     current_status: dict | None = None,
+    force_restart: bool = False,
 ) -> tuple[dict[str, Any], str | None]:
+    """Point the app at host_ip:port and install the familiar profile, restarting its conversation at most once.
+
+    backend.config, profile_tools.save on the active profile, applying another profile and a
+    forced apply each restart the app's conversation. A restart closes the session on our only
+    s2s slot, and s2s holds the slot until that session drains (about 5 s), so a second restart
+    right after is rejected with session_limit_reached and Rocky greets twice. When the app is
+    already connected here with this exact profile, nothing restarts unless force_restart
+    (the laptop's Reconnect button) asks for one.
+    """
     current = current_status or {}
-    skipped = bool(current.get("backend_connected") and current.get("host") == host_ip and current.get("port") == port)
-    if skipped:
-        # backend.config restarts the backend; skip it when it already points here and is connected.
-        print(f"backend.config: already connected to {host_ip}:{port}, not reconfiguring")
-    else:
-        result = rpc.call("backend.config", {"hf_mode": "local", "hf_host": host_ip, "hf_port": port}) or {}
-        print(f"backend.config local {host_ip}:{port}: {result.get('message')}")
+    points_here = backend_points_here(current, host_ip, port)
+    connected = bool(current.get("backend_connected"))
 
     voices = rpc.call("voices.list") or []
     voice = next((v for v in voices if v.lower() == wanted_voice.lower()), None)
@@ -415,26 +441,61 @@ def configure(
         print(f"voice {wanted_voice!r} is not offered ({', '.join(voices)}); keeping the app default")
 
     tools = read_tools(PROFILE_DIR / "tools.txt")
-    saved = rpc.call("personalities.save", {
-        "name": PROFILE,
-        "instructions": (PROFILE_DIR / "instructions.md").read_text(encoding="utf-8"),
-        "voice": voice or "",
-        "tools_text": "\n".join(tools),
-        "overwrite": True,
-    })
-    profile = saved["value"]
-    print(f"personalities.save: {profile}")
-    result = rpc.call("profile_tools.save", {"profile": profile, "enabled_tools": tools}) or {}
-    print(f"profile_tools.save: {result.get('message')} enabled {result.get('enabled_tools')}")
+    instructions = (PROFILE_DIR / "instructions.md").read_text(encoding="utf-8")
+    # App 1.2.0 answers {"choices": [...], "current": ...}; tolerate a bare list of names.
+    listing = rpc.call("personalities.list") or {}
+    if not isinstance(listing, dict):
+        listing = {"choices": list(listing)}
+    profile = find_profile(listing.get("choices") or [])
+    loaded: dict = {}
+    if profile:
+        try:
+            loaded = rpc.call("personalities.load", {"name": profile}) or {}
+        except RpcError as exc:
+            print(f"personalities.load {profile}: {exc}; saving it again")
+    text_same = bool(loaded) and str(loaded.get("instructions") or "").strip() == instructions.strip() and (
+        voice is None or loaded.get("voice") == voice
+    )
+    tools_same = bool(loaded) and set(loaded.get("enabled_tools") or []) == set(tools)
+
+    if text_same and tools_same:
+        print(f"personalities.save: {profile} already up to date")
+    else:
+        saved = rpc.call("personalities.save", {
+            "name": PROFILE,
+            "instructions": instructions,
+            "voice": voice or "",
+            "tools_text": "\n".join(tools),
+            "overwrite": True,
+        })
+        profile = saved["value"]
+        print(f"personalities.save: {profile}")
+
+    restarted = False
+    if not tools_same:
+        result = rpc.call("profile_tools.save", {"profile": profile, "enabled_tools": tools}) or {}
+        print(f"profile_tools.save: {result.get('message')} enabled {result.get('enabled_tools')}")
+        # Saving the active profile's tools restarts its conversation.
+        restarted = find_profile([listing.get("current") or ""]) is not None
+
+    # Restart here only when backend.config below will not: a disconnected app, a changed
+    # profile, or an explicit Reconnect. A disconnected app holds no s2s slot, so that restart is free.
+    needs_restart = force_restart or not connected or not (text_same and tools_same)
+    force = points_here and needs_restart and not restarted
     result = call_when_loop_up(
         rpc,
         "personalities.apply",
-        # force restarts the backend once when backend.config was skipped, so Reconnect still
-        # unsticks an app that reports connected; never twice.
-        {"name": profile, "persist": True, **({"force": True} if skipped else {})},
+        {"name": profile, "persist": True, **({"force": True} if force else {})},
         sleep=sleep,
     ) or {}
     print(f"personalities.apply: {result.get('status')} (startup: {result.get('startup')})")
+
+    if points_here:
+        print(f"backend.config: already pointed at {host_ip}:{port}, not reconfiguring")
+    else:
+        # Last, so any restart above went to the old target and only this one reaches our s2s.
+        result = rpc.call("backend.config", {"hf_mode": "local", "hf_host": host_ip, "hf_port": port}) or {}
+        print(f"backend.config local {host_ip}:{port}: {result.get('message')}")
 
     # Unconditionally verify backend_connected before declaring success (and before voices.apply).
     deadline = time.monotonic() + max(verify_timeout_s, 0.0)
@@ -573,6 +634,7 @@ def connect_and_configure(
     timeout_s: float = 180.0,
     verify_timeout_s: float = 30.0,
     dry_run_mode: bool = False,
+    force_restart: bool = False,
     http_get: Callable[..., Any] | None = None,
     http_post: Callable[..., Any] | None = None,
     session: Any = None,
@@ -720,6 +782,7 @@ def connect_and_configure(
                 verify_timeout_s=verify_timeout_s,
                 sleep=sleep,
                 current_status=status,
+                force_restart=force_restart,
             )
             show("conversation.status", final_status)
         except (RpcError, TimeoutError, ConnectionError, OSError) as exc:

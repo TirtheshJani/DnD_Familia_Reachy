@@ -21,10 +21,21 @@ class _FakeResp:
 
 
 class _FakeRpc:
-    def __init__(self, *, statuses: list[dict], voices: list[str] | None = None, loop_unavailable_calls: int = 0) -> None:
+    def __init__(
+        self,
+        *,
+        statuses: list[dict],
+        voices: list[str] | None = None,
+        loop_unavailable_calls: int = 0,
+        profiles: dict[str, dict] | None = None,
+        current: str | None = None,
+    ) -> None:
         self.statuses = list(statuses)
         self.voices = list(voices if voices is not None else ["Aiden", "Cedric"])
         self.loop_unavailable_calls = loop_unavailable_calls
+        # personalities.load payloads by app profile name (app 1.2.0 shape).
+        self.profiles = dict(profiles or {})
+        self.current = current
         self.calls: list[tuple[str, dict]] = []
         self.closed = False
 
@@ -56,7 +67,12 @@ class _FakeRpc:
         if method == "voices.apply":
             return {"status": "voice_applied"}
         if method == "personalities.list":
-            return ["familiar"]
+            return {"choices": ["default", *self.profiles], "current": self.current}
+        if method == "personalities.load":
+            name = (params or {}).get("name")
+            if name not in self.profiles:
+                raise robot_connect.RpcError(method, {"message": "missing", "data": {"reason": "profile_unavailable"}})
+            return self.profiles[name]
         if method == "profile_tools.get":
             return {"available_tools": [{"id": "move_head"}]}
         raise AssertionError(f"unexpected RPC method: {method}")
@@ -398,12 +414,13 @@ def _running_session(info: dict) -> SimpleNamespace:
     )
 
 
-def _connect(fake_rpc: _FakeRpc, session: SimpleNamespace) -> dict:
+def _connect(fake_rpc: _FakeRpc, session: SimpleNamespace, *, force_restart: bool = False) -> dict:
     return robot_connect.connect_and_configure(
         "192.0.2.10",
         host_ip="192.0.2.50",
         port=8765,
         voice="Aiden",
+        force_restart=force_restart,
         session=session,
         rpc_factory=lambda h, p, timeout=10.0: fake_rpc,
         sleep=lambda _s: None,
@@ -429,23 +446,124 @@ def test_no_warning_on_current_version(caplog: pytest.LogCaptureFixture) -> None
     assert [r for r in caplog.records if r.levelno >= 30] == []
 
 
+# conversation.status as app 1.2.0 reports it when its backend already targets the laptop.
+_POINTED_HERE = {"hf_connection_mode": "local", "hf_direct_host": "192.0.2.50", "hf_direct_port": 8765}
+_APP_PROFILE = "user_personalities/familiar"
+
+
+def _robot_copy(**overrides: object) -> dict:
+    """personalities.load for a robot that already has this repo's familiar profile."""
+    loaded = {
+        "instructions": (robot_connect.PROFILE_DIR / "instructions.md").read_text(encoding="utf-8"),
+        "voice": "Aiden",
+        "enabled_tools": robot_connect.read_tools(robot_connect.PROFILE_DIR / "tools.txt"),
+    }
+    loaded.update(overrides)
+    return loaded
+
+
+def _methods(fake_rpc: _FakeRpc) -> list[str]:
+    return [m for m, _ in fake_rpc.calls]
+
+
+def _applies(fake_rpc: _FakeRpc) -> list[dict]:
+    return [p for m, p in fake_rpc.calls if m == "personalities.apply"]
+
+
 def test_configure_skips_backend_config_when_unchanged() -> None:
-    fake_rpc = _FakeRpc(statuses=[{"backend_connected": True, "host": "192.0.2.50", "port": 8765}])
+    fake_rpc = _FakeRpc(statuses=[{"backend_connected": True, **_POINTED_HERE}])
     res = _connect(fake_rpc, _running_session({"name": robot_connect.APP, "version": "1.2.0"}))
     assert res["ok"] is True
-    methods = [m for m, _ in fake_rpc.calls]
+    assert "backend.config" not in _methods(fake_rpc)
+    assert "personalities.apply" in _methods(fake_rpc)
+
+
+def test_launch_on_a_connected_up_to_date_app_restarts_nothing() -> None:
+    # Any restart drops the session on s2s's only slot; a needless one costs ~6 s and a second greeting.
+    fake_rpc = _FakeRpc(
+        statuses=[{"backend_connected": True, **_POINTED_HERE}],
+        profiles={_APP_PROFILE: _robot_copy()},
+        current=_APP_PROFILE,
+    )
+    res = _connect(fake_rpc, _running_session({"name": robot_connect.APP, "version": "1.2.0"}))
+    assert res["ok"] is True
+    methods = _methods(fake_rpc)
     assert "backend.config" not in methods
-    assert "personalities.apply" in methods
+    assert "personalities.save" not in methods
+    assert "profile_tools.save" not in methods
+    assert _applies(fake_rpc) == [{"name": _APP_PROFILE, "persist": True}]
 
 
-def test_skipped_backend_config_still_restarts_backend_once() -> None:
-    # Reconnect on a stuck app that still reports connected must restart its backend exactly once.
-    fake_rpc = _FakeRpc(statuses=[{"backend_connected": True, "host": "192.0.2.50", "port": 8765}])
+def test_reconnect_restarts_a_connected_app_exactly_once() -> None:
+    # The Reconnect button must still unstick an app that reports connected.
+    fake_rpc = _FakeRpc(
+        statuses=[{"backend_connected": True, **_POINTED_HERE}],
+        profiles={_APP_PROFILE: _robot_copy()},
+        current=_APP_PROFILE,
+    )
+    _connect(fake_rpc, _running_session({"name": robot_connect.APP, "version": "1.2.0"}), force_restart=True)
+    methods = _methods(fake_rpc)
+    assert "backend.config" not in methods
+    assert "profile_tools.save" not in methods
+    assert [p.get("force") for p in _applies(fake_rpc)] == [True]
+
+
+def test_changed_tools_restart_once_through_profile_tools_save() -> None:
+    # 2026-11-26: profile_tools.save restarted the session 5 s after backend.config did, and the
+    # app's retries got session_limit_reached until s2s drained the first session.
+    fake_rpc = _FakeRpc(
+        statuses=[{"backend_connected": True, **_POINTED_HERE}],
+        profiles={_APP_PROFILE: _robot_copy(enabled_tools=["move_head"])},
+        current=_APP_PROFILE,
+    )
+    _connect(fake_rpc, _running_session({"name": robot_connect.APP, "version": "1.2.0"}), force_restart=True)
+    methods = _methods(fake_rpc)
+    assert "profile_tools.save" in methods
+    assert "backend.config" not in methods
+    assert all("force" not in p for p in _applies(fake_rpc))
+
+
+def test_disconnected_app_pointed_here_is_restarted_once() -> None:
+    fake_rpc = _FakeRpc(
+        statuses=[{"backend_connected": False, **_POINTED_HERE}, {"backend_connected": True, **_POINTED_HERE}],
+        profiles={_APP_PROFILE: _robot_copy()},
+        current=_APP_PROFILE,
+    )
     _connect(fake_rpc, _running_session({"name": robot_connect.APP, "version": "1.2.0"}))
-    methods = [m for m, _ in fake_rpc.calls]
-    applies = [p for m, p in fake_rpc.calls if m == "personalities.apply"]
-    assert "backend.config" not in methods
-    assert applies and applies[0].get("force") is True
+    assert "backend.config" not in _methods(fake_rpc)
+    assert [p.get("force") for p in _applies(fake_rpc)] == [True]
+
+
+def test_backend_config_is_the_last_restart_when_pointed_elsewhere() -> None:
+    # Restarts before backend.config go to the old target, so only backend.config's reaches our s2s.
+    elsewhere = {"hf_connection_mode": "local", "hf_direct_host": "192.0.2.99", "hf_direct_port": 8765}
+    fake_rpc = _FakeRpc(
+        statuses=[{"backend_connected": True, **elsewhere}, {"backend_connected": True, **_POINTED_HERE}],
+        profiles={_APP_PROFILE: _robot_copy(enabled_tools=["move_head"])},
+        current=_APP_PROFILE,
+    )
+    _connect(fake_rpc, _running_session({"name": robot_connect.APP, "version": "1.2.0"}), force_restart=True)
+    methods = _methods(fake_rpc)
+    config_steps = [m for m in methods if m in ("personalities.save", "profile_tools.save", "personalities.apply",
+                                                "backend.config")]
+    assert config_steps[-1] == "backend.config"
+    assert config_steps.count("backend.config") == 1
+    assert all("force" not in p for p in _applies(fake_rpc))
+
+
+def test_backend_points_here_reads_the_app_1_2_0_status_keys() -> None:
+    assert robot_connect.backend_points_here(_POINTED_HERE, "192.0.2.50", 8765) is True
+    assert robot_connect.backend_points_here({**_POINTED_HERE, "hf_direct_port": "8765"}, "192.0.2.50", 8765) is True
+    assert robot_connect.backend_points_here({**_POINTED_HERE, "hf_connection_mode": "deployed"}, "192.0.2.50",
+                                             8765) is False
+    assert robot_connect.backend_points_here(_POINTED_HERE, "192.0.2.51", 8765) is False
+    assert robot_connect.backend_points_here({"host": "192.0.2.50", "port": 8765}, "192.0.2.50", 8765) is False
+
+
+def test_find_profile_matches_the_user_personality_name() -> None:
+    assert robot_connect.find_profile(["default", _APP_PROFILE]) == _APP_PROFILE
+    assert robot_connect.find_profile(["familiar"]) == "familiar"
+    assert robot_connect.find_profile(["default", "user_personalities/unfamiliar"]) is None
 
 
 def test_version_check_ignores_another_running_app(caplog: pytest.LogCaptureFixture) -> None:

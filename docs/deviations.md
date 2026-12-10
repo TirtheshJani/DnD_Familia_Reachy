@@ -1514,3 +1514,59 @@ Whole-branch review fix (same day): `Upstream.complete()` (the non-streaming war
 history compaction) is back to a 60 s read timeout. llama sends nothing on that path until it has
 finished, so the 15 s read meant for streaming turns would make a long compaction fail. Streaming
 turns keep `(5, 15)`. `test_upstream_bounds_the_connect_and_each_read` pins both.
+
+## P29. robot_connect restarts the conversation at most once (2026-11-26)
+
+Seen on the robot at 17:17 (run `data/logs/20261126-171449`): `backend.config` restarted the
+official app's conversation, then `profile_tools.save` restarted it again about 5 s later. s2s
+holds its only pool unit until the closed session drains (5 s here, `SESSION_END` through the
+handler chain), so the app's next three connects got `session_limit_reached`, it logged
+"Realtime session.update failed; aborting startup" each time, and Rocky greeted twice. The drain
+is s2s protecting the next session from stale audio, so it was left alone; the fix is to stop
+causing the second restart.
+
+Checked against the real app 1.2.0 on the robot over SSH (`/venvs/apps_venv`):
+- `conversation.status` reports the backend target as `hf_connection_mode`, `hf_direct_host`
+  and `hf_direct_port`. It has no `host` or `port`, so P24's "skip `backend.config`" never
+  fired and every run restarted the backend.
+- `profile_tools.save` restarts the conversation whenever the profile is active, even when the
+  tools are unchanged. `backend.config`, applying another profile and a forced apply restart it
+  too; `personalities.save` and `voices.apply` do not.
+- `personalities.list` returns `{"choices", "current", ...}`; `personalities.load(name)` returns
+  `instructions`, `voice` and `enabled_tools` (the override if one exists).
+- Neither the daemon listing nor `conversation.status` carries a version, so the "could not read
+  the version" WARNING fires on every run. The installed app is 1.2.0 (dist-info), so it is
+  noise; left as is.
+
+Changes in `scripts/robot_connect.py`:
+- **`backend_points_here(status, host_ip, port)`** reads the real keys.
+- **`configure()`** loads the robot's copy of the profile first and skips `personalities.save`
+  and `profile_tools.save` when instructions, voice and tools already match. It restarts only
+  when needed (app disconnected, profile changed, or `force_restart`), and at most once:
+  a tools save on the active profile counts as the restart, otherwise `personalities.apply`
+  carries `force`. `backend.config` now runs last, so any earlier restart goes to the old
+  target and only one reaches our s2s. A connected, up-to-date app is not restarted at all.
+- **`force_restart`** on `configure()` and `connect_and_configure()`, default False (launch).
+  The brain's `POST /api/robot/reconnect` (the Reconnect button) passes True, so Reconnect
+  still restarts a stuck app that reports connected exactly once.
+
+`tests/e2e/fakes.py` now answers `conversation.status` and `personalities.list` in the 1.2.0
+shapes. New tests in `tests/test_robot_connect.py`:
+`test_launch_on_a_connected_up_to_date_app_restarts_nothing`,
+`test_reconnect_restarts_a_connected_app_exactly_once`,
+`test_changed_tools_restart_once_through_profile_tools_save`,
+`test_disconnected_app_pointed_here_is_restarted_once`,
+`test_backend_config_is_the_last_restart_when_pointed_elsewhere`,
+`test_backend_points_here_reads_the_app_1_2_0_status_keys`,
+`test_find_profile_matches_the_user_personality_name`. `test_skipped_backend_config_still_restarts_backend_once`
+became the Reconnect test above. Windows: 598 passed, 12 skipped (non-e2e), plus the e2e
+`f02`/`f21` robot tests.
+
+Not run against the live app: the robot was running `reachy_familiar`, and running
+robot_connect would have replaced it.
+
+Same session, not code: the left antenna (Dynamixel XL330) latched an Overload Error at 22:36:47
+UTC and the daemon logs it every second. The daemon has no motor reboot, so only a power cycle
+clears it; the motor has shut its torque off (it stayed at -0.40 rad through "Returning robot to
+zero position"). Nothing Rocky sends to the antennas is larger than 0.22 rad, so a blocked or
+snagged antenna is the likely cause.
