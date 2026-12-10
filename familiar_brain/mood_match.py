@@ -34,12 +34,17 @@ def _unit(vecs: np.ndarray) -> np.ndarray:
 
 
 class MoodMatcher:
-    """Callable as a Choreographer reaction classifier: line in, mood or "none" out."""
+    """Callable as a Choreographer reaction classifier: line in, mood or "none" out.
+
+    Prototypes may include a "none" entry: table talk that should play nothing (dice
+    sums, turn order, ordering drinks). It competes like a mood, so a line closest to it
+    answers none, and a mood must beat it by the margin as it must beat any other mood.
+    """
 
     def __init__(self, embed: Callable[[list[str]], np.ndarray],
                  prototypes: dict[str, list[str]], *, threshold: float = 0.62,
                  margin: float = 0.04):
-        unknown = sorted(set(prototypes) - set(REACTION_MOODS))
+        unknown = sorted(set(prototypes) - set(REACTION_MOODS) - {"none"})
         if unknown:
             raise ValueError(f"mood prototypes for unknown moods {unknown}; "
                              f"expected some of {REACTION_MOODS}")

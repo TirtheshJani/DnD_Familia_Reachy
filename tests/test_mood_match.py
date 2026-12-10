@@ -100,11 +100,24 @@ def test_unknown_mood_in_prototypes_fails_loudly():
         MoodMatcher(fake_embed, {**FAKE_PROTOTYPES, "hungry": ["pass the chips"]})
 
 
+def test_none_prototypes_veto_a_mood():
+    """Examples under "none" are table talk that plays nothing: a line closest to one
+    answers none, and a mood must beat the closest "none" example by the margin too."""
+    protos = {**FAKE_PROTOTYPES, "none": ["roll the dice for the trap"]}
+    with_none = MoodMatcher(fake_embed, protos)
+    # "trap" alone is scared without the none examples, and none with them.
+    assert MoodMatcher(fake_embed, FAKE_PROTOTYPES)("roll the dice for the trap") == "scared"
+    assert with_none("roll the dice for the trap") == "none"
+    # A line far from every "none" example still gets its mood.
+    assert with_none("Oh no, the old captain died in the fire.") == "sad"
+
+
 def test_shipped_prototypes_cover_every_reaction_mood():
     prototypes = load_prototypes(PROTOTYPES)
-    assert set(prototypes) == set(REACTION_MOODS)
+    assert set(prototypes) == set(REACTION_MOODS) | {"none"}
     for mood, lines in prototypes.items():
-        assert 8 <= len(lines) <= 12, mood
+        if mood != "none":
+            assert 8 <= len(lines) <= 12, mood
         assert all(isinstance(line, str) and line.strip() for line in lines), mood
 
 

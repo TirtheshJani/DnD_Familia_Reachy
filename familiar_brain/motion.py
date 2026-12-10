@@ -70,8 +70,9 @@ _ALONE = r"(?=\s*([.!?]|$))"
 TABLE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(nat(ural)? ?(one|1)|crit(ical)? ?fail(ure|ed|s)?|fumbl(e|ed|es|ing))\b", re.I), "alarmed"),
     # "rolled a twenty" for the transcripts that drop the "nat". Not "crits": "he crits
-    # you for 22" is the monster's, and amused would grin at it.
-    (re.compile(r"\b(nat(ural)? ?(twenty|20)|crit(ical)?( hit)?|rolled an? (twenty|20))\b", re.I), "amused"),
+    # you for 22" is the monster's, and amused would grin at it. Not "Critical Role", the
+    # show the table chats about between turns.
+    (re.compile(r"\b(nat(ural)? ?(twenty|20)|crit(ical)?(?! role)( hit)?|rolled an? (twenty|20))\b", re.I), "amused"),
     (re.compile(r"\b(went down|(he|she|they)('s|'re| is| are) (down|dead|dying)|get (him|her|them) up|unconscious)\b", re.I), "scared"),
     (re.compile(rf"\b({_LAUGHTER})\b", re.I), "amused"),
     # The transcriber's own note of laughter. Not a bare "laughs": the DM narrates that.
