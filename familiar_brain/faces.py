@@ -6,7 +6,7 @@ data/models/. A face matches an enrolled person when the cosine of their SFace e
 reaches threshold (0.36; the zoo's SFace figure is 0.363).
 
 Consent first. Only a person enrolled on purpose is written to the store, as SFace
-embeddings, never as a picture. identify() never writes anything: an unknown face is
+embeddings, never as a picture, and only from a frame holding their face alone. identify() never writes anything: an unknown face is
 returned as name None and then forgotten. forget_all() deletes the store. Whether the
 camera may be used at all is the caller's question ([behavior] camera_enabled, app.py).
 
@@ -65,16 +65,17 @@ class FaceBook:
         return all((self.models_dir / f).exists() for f in (YUNET_FILE, SFACE_FILE))
 
     def enroll(self, name: str, jpeg: bytes) -> bool:
-        """Add the largest face in the frame to name. False when there is no face."""
+        """Add the one face in the frame to name. False unless exactly one face is there:
+        with two or more, the face under the name may be a bystander who never agreed."""
         name = name.strip()
         if not name:
             return False
         with self._lock:
             faces = self._embed(jpeg)
-            if not faces:
-                log.info("enrol %s: no face in the frame", name)
+            if len(faces) != 1:
+                log.info("enrol %s: %d faces in the frame, need exactly one", name, len(faces))
                 return False
-            _, embedding, _ = max(faces, key=lambda f: f[2])
+            _, embedding, _ = faces[0]
             self._people.setdefault(name, []).append(embedding)
             self._save()
         log.info("enrolled a face for %s", name)

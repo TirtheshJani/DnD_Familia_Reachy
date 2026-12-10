@@ -132,6 +132,15 @@ def test_no_face_returns_empty(tmp_path):
 
 
 @needs_models
+def test_enroll_refuses_a_frame_with_two_faces(tmp_path):
+    """Consent: with two faces in the frame the one under the name may be a bystander, so
+    nothing is enrolled, not even the larger face."""
+    book = _book(tmp_path)
+    assert book.enroll("Sally", _side_by_side("armstrong_a", "ride_a")) is False
+    assert book.names() == [] and not (tmp_path / "faces.json").exists()
+
+
+@needs_models
 def test_forget_all_removes_every_face(tmp_path):
     book = _book(tmp_path)
     assert book.enroll("Neil", _jpeg("armstrong_a"))
@@ -201,6 +210,49 @@ def test_silent_look_never_reaches_llm(make_env):
     sent = json.dumps(fake.requests[-1]["body"]["input"])
     assert "input_image" not in sent and "camera" not in sent and "Rocky, who is here?" in sent
     assert "data:image" not in next((tmp / "sessions").glob("*.jsonl")).read_text()
+
+
+@needs_models
+def test_failed_enrolment_is_reported_and_not_retried(make_env):
+    client, _, tmp, _ = make_env(GAZE_ON)
+    client.post("/api/session/start")
+    line = {"role": "user", "content": "pass the dice"}
+    assert client.post("/api/faces/enroll", json={"name": "Sally"}).status_code == 202
+    call = _silent_call(_say(client, "pass the dice"))
+    two = pollen_camera_follow_up([line], call, _side_by_side("armstrong_a", "ride_a"))
+    assert _types(client.post("/v1/responses", json=two)) == ["response.created", "response.completed"]
+    faces = client.get("/api/faces").get_json()
+    assert faces["pending"] is None and faces["names"] == []
+    assert faces["last_enrolment"] == {"name": "Sally", "ok": False}
+    assert not (tmp / "faces.json").exists()
+    assert client.post("/api/faces/enroll", json={"name": "Sally"}).status_code == 202
+    call = _silent_call(_say(client, "pass the dice"))
+    client.post("/v1/responses", json=pollen_camera_follow_up([line], call, _jpeg("ride_a"))).get_data()
+    faces = client.get("/api/faces").get_json()
+    assert faces["names"] == ["Sally"] and faces["last_enrolment"] == {"name": "Sally", "ok": True}
+
+
+@needs_models
+def test_silent_look_stripped_by_s2s_is_still_silent(make_env):
+    """speech-to-speech can strip the camera call from the history it relays (P21). The
+    frame that comes back right after a silent look is still the look's, not a question."""
+    client, fake, tmp, _ = make_env(GAZE_ON)
+    client.post("/api/session/start")
+    line = {"role": "user", "content": "pass the dice"}
+    assert client.post("/api/faces/enroll", json={"name": "Neil"}).status_code == 202
+    call = _silent_call(_say(client, "pass the dice"))
+    assert call is not None
+    req = pollen_camera_follow_up([line], call, _jpeg("armstrong_a"))
+    req["input"] = [i for i in req["input"] if i.get("type") != "function_call"]   # the call is gone
+    before = len(fake.requests)
+    assert _types(client.post("/v1/responses", json=req)) == ["response.created", "response.completed"]
+    assert len(fake.requests) == before
+    assert FaceBook(tmp / "faces.json", models_dir=MODELS).names() == ["Neil"]
+    # Once Rocky has been addressed, a frame without its call is Gemma's to answer.
+    _say(client, "Rocky, who is here?")
+    before = len(fake.requests)
+    client.post("/v1/responses", json=req).get_data()
+    assert len(fake.requests) == before + 1
 
 
 def test_known_face_bearing_wins_when_addressed():

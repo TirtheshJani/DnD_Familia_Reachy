@@ -318,7 +318,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
     # asked for one.
     face_book = FaceBook(data_dir / "faces.json", threshold=cfg.gaze.face_threshold,
                          models_dir=Path(cfg.gaze.face_models_dir))
-    face_state: dict[str, Any] = {"pending": None, "last_look": float("-inf")}
+    face_state: dict[str, Any] = {"pending": None, "last_look": float("-inf"),
+                                  "awaiting_frame": False, "last_enrolment": None}
     checkpoint_lock = threading.Lock()
     speaker_embedder = make_speaker_embedder(
         cfg.speakers.backend, onnx_model_path=cfg.speakers.onnx_model_path
@@ -655,6 +656,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
     def _on_silent_look(req: dict) -> None:
         """The frame from the brain's own camera call: enrol the waiting name, or match the
         enrolled faces. The frame is never kept, logged or sent on."""
+        face_state["awaiting_frame"] = False
         if state.muted or state.asleep or not behavior.snapshot().camera_enabled:
             return
         jpeg = attached_jpeg(req)
@@ -665,7 +667,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
         if name is not None:
             face_state["pending"] = None
             ok = face_book.enroll(name, jpeg)
-            app.logger.info("face enrolment for %s %s", name, "done" if ok else "failed: no face in the frame")
+            face_state["last_enrolment"] = {"name": name, "ok": ok}
+            app.logger.info("face enrolment for %s %s", name, "done" if ok else "failed: not exactly one face in the frame")
             return
         seen = face_book.identify(jpeg)
         state.seen_faces = {f.name: f.bearing for f in seen if f.name is not None}
@@ -735,6 +738,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             if kind is None:
                 state.last_turn_ms = rec["total_ms"]
             return jsonify(idle_response_json(model=model))
+        face_state["awaiting_frame"] = False  # as on the streamed path: Gemma may ask for a frame
         outgoing = with_instructions_and_tools(
             _without_gestures(req, hide_camera=not behavior.snapshot().camera_enabled),
             instructions=_instructions(text, timer, speaker_role=speaker_role),
@@ -784,9 +788,11 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                 return jsonify(response_json([], model=model))
             body = "".join(sse(e) for e in empty_response_events())
             return Response(body, content_type="text/event-stream")
-        if kind == "sight" and is_silent_look(req):
+        if kind == "sight" and (is_silent_look(req) or face_state["awaiting_frame"]):
             # The brain's own look, not a question: matched here, answered with nothing,
-            # never sent to Gemma, so Rocky neither speaks nor generates.
+            # never sent to Gemma, so Rocky neither speaks nor generates. A frame whose
+            # call speech-to-speech stripped (P21) still counts while a look is out and
+            # Rocky has not been addressed since, as only Gemma asks for frames then.
             _on_silent_look(req)
             timer.finish(decision="LOOK", spoke=False)
             if not wants_stream(req):
@@ -876,6 +882,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                 # A line nobody said to Rocky: the frame comes back as a sight
                 # continuation that is answered with nothing (_on_silent_look).
                 face_state["last_look"] = now
+                face_state["awaiting_frame"] = True
                 preface.append(call_item(CAMERA_TOOL, SILENT_LOOK_ARGS))
             if kind is None:
                 _log(text, decision, spoke=False, speaker=speaker_role, speaker_confidence=speaker_conf)
@@ -884,6 +891,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
                 state.last_turn_ms = rec["total_ms"]
             body = "".join(sse(e) for e in tool_call_events(preface or idle_items()))
             return Response(body, content_type="text/event-stream")
+        # Gemma may ask for a frame on this turn; from here an unmatched frame is its own.
+        face_state["awaiting_frame"] = False
         outgoing = with_instructions_and_tools(
             _without_gestures(req, hide_camera=not behavior.snapshot().camera_enabled),
             instructions=_instructions(text, timer, speaker_role=speaker_role),
@@ -1301,6 +1310,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
     @app.get("/api/faces")
     def api_faces():
         return jsonify(ok=True, names=face_book.names(), pending=face_state["pending"],
+                       last_enrolment=face_state["last_enrolment"],
                        camera_enabled=behavior.snapshot().camera_enabled,
                        models_present=face_book.models_present())
 
@@ -1332,6 +1342,7 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             return jsonify(ok=False, error="the camera is off (Eyes Closed); open Rocky's eyes first"), 409
         face_book.forget_all()
         face_state["pending"] = None
+        face_state["last_enrolment"] = None
         state.seen_faces = {}
         return jsonify(ok=True, names=[])
 

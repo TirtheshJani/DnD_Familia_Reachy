@@ -1941,9 +1941,10 @@ What changed:
   YuNet (`cv2.FaceDetectorYN`) finds faces, SFace (`cv2.FaceRecognizerSF`) embeds them, cosine
   match against each enrolled person's embeddings; `name` is set only at or above threshold.
   Bearing from the face centre: left third `"left"`, middle `"front"`, right third `"right"`,
-  the words the GazeDirector already uses. Enrol keeps the largest face's unit embedding in
+  the words the GazeDirector already uses. Enrol keeps the face's unit embedding in
   `data/faces.json` (`data_dir/faces.json`, beside `behavior.json`), never a picture. identify
-  never writes. Frames wider than 640 px are shrunk first. Without OpenCV or the model files
+  never writes. Frames wider than 640 px are shrunk first. Enrol needs exactly one face in the frame
+  (review fix below). Without OpenCV or the model files
   the book is inert (enrol False, identify `[]`).
 - New `scripts/fetch_face_models.py`: downloads into `data/models/` (gitignored), pinned to
   opencv_zoo commit `48b10fa505aeb51fbd127fc60a5c660040e823b7` and checked by SHA-256:
@@ -2017,6 +2018,44 @@ Run in the lane-a worktree: `tests/test_faces.py` with `test_app_sight.py`,
 `test_responses_api.py`, `test_state.py`, `test_companion_ui.py`, `test_robot_link.py`,
 `test_replay.py`, `test_phase2_companion.py`, `test_native_robot_and_profiles.py` and
 `test_app_integration.py`: 174 passed.
+
+Review fixes (2026-12-09, commit "fix: review fixes for Task 5"):
+- Enrol takes a face only when it is the only one in the frame. The frame comes from the next
+  silent look, with the head wherever the director last sent it, so at a full table the
+  largest face (the old rule) could be a bystander, saved under someone else's name: the
+  reviewer reproduced Armstrong enrolled as "Sally" from a frame with both. `enroll` now
+  returns False and logs the count for 0 or 2 or more faces. The waiting name is cleared
+  either way (no retry), and `GET /api/faces` gains `last_enrolment: {"name", "ok"}`, cleared
+  by `DELETE /api/faces`. After "Enrol face" the UI asks `GET /api/faces` every 3 s for up to
+  3 minutes and says whether the face was taken, or that the picture needs exactly one face.
+  Still open: one face in the frame can be the wrong person when the head points at someone
+  sitting alone; the UI copy asks that only the person being enrolled faces the robot.
+- A frame whose camera call speech-to-speech stripped (P21: `_drop_unpaired_ordered_turns_locked`
+  while a preface gesture's result is pending) no longer reaches Gemma as a question, which
+  made Rocky talk about the table unprompted. `face_state["awaiting_frame"]` is set when a
+  silent look goes out and cleared when its frame comes back or when any turn is forwarded to
+  Gemma (streamed and JSON paths). A sight continuation that arrives while it is set takes
+  the silent-look path even without a matching call. Gemma asks for frames only on turns
+  forwarded to it, so an unmatched frame after one of those is still Gemma's.
+- Not changed, for Task 14 to check live: a pending `camera` call still blocks every s2s LLM
+  request and `response.create` (P21 keeps camera blocking because a reply needs the frame).
+  So each silent look holds back an addressed reply that lands before its frame returns, and
+  a frame that never returns would stall s2s the way P21 describes, now from a brain-issued
+  call at most every `face_check_s`. Exempting silent looks in `run_s2s.py` was not done: a
+  late camera result would then send `response.create` while an addressed reply may be in
+  progress, which cannot be checked without the real s2s and app. Task 14 should watch for
+  a reply delayed right after a quiet line, and for a stall after a silent look.
+- Not changed, for Task 14: nobody has checked whether the robot's camera image is mirrored,
+  which would swap "left" and "right" in `SeenFace.bearing`. The effect is small, as
+  `known_face` only sets which side the director records the head facing.
+- Not changed: `face_models_dir = "data/models"` is relative to the working directory, as
+  `data_dir` (from `[knowledge] db_path`) already is; the brain is launched from the repo root.
+- Not changed: the spike test builds the follow-up by hand; `test_silent_look_never_reaches_llm`
+  covers the brain-issued call end to end.
+
+Tests added: `test_enroll_refuses_a_frame_with_two_faces`,
+`test_failed_enrolment_is_reported_and_not_retried`,
+`test_silent_look_stripped_by_s2s_is_still_silent` (all in `tests/test_faces.py`).
 
 <!-- end of lane A section -->
 

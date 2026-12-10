@@ -408,6 +408,28 @@
     });
   }
 
+  // The picture is taken on a later line, so ask until it has been tried (about 3 min at most).
+  async function watchFaceEnrolment(name) {
+    for (let i = 0; i < 60; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      let res;
+      try {
+        res = await api("/api/faces");
+      } catch (err) {
+        return;
+      }
+      if (res.pending === name) continue;
+      const last = res.last_enrolment || {};
+      if (last.name !== name) return;
+      if (last.ok) {
+        notify(`Rocky knows ${name}'s face now.`, "ok");
+      } else {
+        notify(`No face enrolled for ${name}: the picture needs exactly one face in it. Try again with only ${name} facing the robot.`, "error");
+      }
+      return;
+    }
+  }
+
   // Click actions for Phase 2 controls
   document.addEventListener("click", async (ev) => {
     const btn = ev.target.closest("[data-plus-action]");
@@ -426,7 +448,8 @@
           return;
         }
         await api("/api/faces/enroll", { method: "POST", body: { name } });
-        notify(`Rocky will take one picture of ${name} on the next line not said to him. Face the robot.`, "ok");
+        notify(`Rocky will take one picture of ${name} on the next line not said to him. Only ${name} should face the robot.`, "ok");
+        watchFaceEnrolment(name);
       } else if (action === "forget_faces") {
         await api("/api/faces", { method: "DELETE" });
         notify("All enrolled faces forgotten.", "ok");
