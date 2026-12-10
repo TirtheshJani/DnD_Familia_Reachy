@@ -2022,6 +2022,103 @@ test passed at once, as it pins existing behaviour. Then on Windows `test_run_s2
 `test_start_all_vad_args` and `test_config`: 27 passed, 6 skipped; in WSL with the s2s
 interpreter, `tests/test_run_s2s.py`: 24 passed, including the four real-s2s tests.
 
+## P39. Show Rocky heard you, at once (2026-12-09)
+
+`Choreographer.for_addressed` now gives every addressed turn one gesture unless the gesture
+gap (or a zero expressiveness) blocks it: the rule mood or the mood call's answer when there
+is one with a gesture, otherwise the new `ack` mood (`motion.ACK_MOOD`). A rule or call answer
+of `attentive` (a roll, a plain request) counts as no mood and gets the ack. The ack is an
+ordinary gesture: it goes through `_gated`, so it spends `min_gesture_gap_s` (6 s in
+`brain.toml`) like any other and blocks a table reaction inside that gap. No new `brain.toml`
+tunable: the ack lives in the persona, as every other gesture does.
+
+**Which emotion.** The app's `play_emotion` tool (`reachy_mini_conversation_app`,
+`tools/play_emotion.py` on GitHub main, read 2026-12-10) loads
+`pollen-robotics/reachy-mini-emotions-library` and resolves an argument as an exact move name
+from its allowed set first, then as an intent (`attentive` resolves to `attentive1`, then
+`attentive2`; `yes_understanding` to `understanding2`), else a random curated move. Durations
+read from the Hub dataset, last value of each move's `time` array, read only:
+
+| move | s | what the dataset says it is |
+|---|---|---|
+| inquiring1 | 2.14 | asks for more detail |
+| success1 | 2.26 | task done |
+| surprised1 | 2.48 | surprise |
+| inquiring2 | 2.58 | lighter questioning |
+| understanding2 | 2.62 | a nod: understood and agree |
+| inquiring3 | 2.92 | asks a question |
+| yes1 | 3.40 | a long affirmative nod |
+| understanding1 | 3.94 | a nod: understood |
+| attentive1 | 4.28 | listening, keep talking |
+| attentive2 | 6.46 | listening while someone talks |
+
+`ack` maps to `play_emotion:yes_understanding`, which the app plays as `understanding2`, a
+2.62 s nod. Differs from the plan's wording:
+the shortest move named attentive is `attentive1` at 4.28 s, the move that ran over every
+reply until TJ asked what the constant emotes were (the docstring of the old
+`test_a_plain_reply_plays_no_emotion_over_speech_and_spends_no_gap`), and the plan itself
+asks for a nod. `inquiring1` is shorter but is not in the app's allowed move set, so the app
+would play a random move, and it means "tell me more". The intent is sent rather than the
+move id because the shipped persona uses intents only
+(`test_shipped_example_persona_is_rocky_with_intent_gestures`, which now also allows
+`yes_understanding`). The same resolution, with `yes_understanding` mapped to
+`understanding2` and `understanding2` in the allowed set, is in the app's v1.0.1 tag, the
+oldest release that test names. The robot's own `reachy_familiar` app does not know the
+intent and would play `attentive1` for it.
+
+**Persona.** `config/persona.example.yaml` and this worktree's gitignored
+`config/persona.yaml` gain the `ack` line. TJ's live `config/persona.yaml` was not edited.
+With no `ack` line the code falls back to the persona's `attentive` gesture (the plan says
+`play_emotion:attentive`; TJ's live persona maps `attentive` to exactly that, so it nods with
+`attentive1` until this line is added under `gestures:`):
+
+```
+  ack: play_emotion:yes_understanding
+```
+
+**Gaze.** The plan says the `("track", True)` from Task 3 goes out on the same turn. Task 3
+is in lane A, so only the gesture side is tested here. With today's attention,
+`test_a_plain_addressed_reply_makes_no_mood_call_and_nods` shows the first addressed turn
+carrying the tracking-on toggle and the nod together, ahead of the reply text.
+
+**Tests added** in `tests/test_motion.py`: `test_plain_addressed_line_gets_ack`,
+`test_mood_rule_still_wins_over_ack`, `test_ack_respects_gesture_gap`, and one beyond the
+plan, `test_ack_falls_back_to_attentive_without_mapping`. The first, third and fourth failed
+first (no gesture); `test_mood_rule_still_wins_over_ack` passed at once, since it pins
+existing behaviour. Tests that pinned the old "a plain reply plays nothing" policy, changed
+to expect the nod: in `tests/test_motion.py`
+`test_a_plain_reply_plays_no_emotion_when_the_call_fails_or_answers_nonsense` (now
+`test_a_plain_reply_nods_when_the_call_fails_or_answers_nonsense`),
+`test_a_plain_reply_plays_no_emotion_over_speech_and_spends_no_gap` (now
+`test_a_plain_reply_nods_once_per_gesture_gap`),
+`test_a_greeting_plays_welcoming_and_a_plain_reply_still_plays_nothing` (now
+`..._and_a_plain_reply_nods`), and one assertion each in
+`test_addressed_rule_hit_wins_and_skips_the_mood_call` and
+`test_a_rule_mood_with_no_gesture_is_left_to_the_call`; in `tests/test_app_expression.py`
+`test_a_plain_addressed_reply_makes_no_mood_call_and_plays_no_emotion` (now `..._and_nods`)
+and `test_a_greeting_to_rocky_waves_but_a_request_after_hey_does_not` (now
+`..._only_nods`); in `tests/test_app_integration.py` the first assertion of
+`test_a_revised_line_carries_the_preface_its_superseded_version_took`; in
+`tests/test_persona.py` the intent set of
+`test_shipped_example_persona_is_rocky_with_intent_gestures` gains `yes_understanding`.
+
+**Replay** of the full 2026-11-26 session with this worktree's `config/persona.yaml` (with
+the ack line): 17 gestures, 5.97 per hour (was 12, 4.21), mood counts ack 5, alarmed 5,
+amused 5, sad 1, cheer 1, `max_gestures_in_any_60s` 3 (was 2). Five of the ten replayed
+addressed lines nod; with both gaps set to 0 all ten do, so the other five fell inside the
+6 s gesture gap.
+
+**Test runs.** New tests failed first as above. Full suite on Windows with the change:
+16 failed, 863 passed, 14 skipped, 2 deselected; one failure was
+`test_shipped_example_persona_is_rocky_with_intent_gestures` on a first pick of the move id
+`understanding2`, fixed by switching to the intent. The other 15 (`test_r3_nephria.py`
+three, e2e tiers 1 to 4 twelve) fail the same way with this change stashed: they need
+gitignored notes and session files this worktree does not have (see P38). Final run of
+`test_motion`, `test_persona`, `test_app_expression`, `test_app_integration`,
+`test_replay`, `test_behavior`, `test_llm`, `test_responses_api`, `test_companion_ui`,
+`test_native_robot_and_profiles`, `test_speaker_id`, `test_upstream`,
+`test_wake_and_reachy_app`, `test_r4_checkpoint`: 233 passed.
+
 <!-- end of lane B section -->
 
 ### Lane C: expression and voice (Tasks 10 to 12)

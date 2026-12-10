@@ -207,12 +207,13 @@ def test_mode_api_and_phrase_change_the_length_block_sent_upstream(env):
 
 # --- review notes and gaps found reading the code ---
 
-def test_a_plain_addressed_reply_makes_no_mood_call_and_plays_no_emotion(env):
-    """Live, the mood call timed out on 11 of 11 addressed turns and fell back to attentive,
-    whose 4.28 s move played over the start of every reply."""
+def test_a_plain_addressed_reply_makes_no_mood_call_and_nods(env):
+    """Live, the mood call timed out on 11 of 11 addressed turns, so there is still no mood
+    call. Plan 2026-12-09 Task 9: the turn nods with the ack gesture (this persona has
+    none, so its attentive one) on the same turn tracking comes on, before the words."""
     client, fake, _, _ = env
     resp = _say(client, "Rocky, and the docks?")
-    assert _calls(resp) == [("head_tracking", {"enabled": True})]
+    assert _calls(resp) == [("head_tracking", {"enabled": True}), ("play_emotion", {"emotion": "attentive"})]
     assert _chat_calls(fake) == [] and "response.output_text.delta" in _types(resp)
 
 
@@ -321,13 +322,13 @@ def test_a_victory_shouted_at_the_table_plays_success_without_a_reaction_call(en
     assert len(fake.requests) - before == 1     # the gate only: a rule hit skips the call
 
 
-def test_a_greeting_to_rocky_waves_but_a_request_after_hey_does_not(env):
+def test_a_greeting_to_rocky_waves_but_a_request_after_hey_only_nods(env):
     client, fake, _, _ = env
     _wake(client, fake)
     resp = _say(client, "Good evening, Rocky!")
     assert _calls(resp) == [("play_emotion", {"emotion": "welcoming"})]
     assert "response.output_text.delta" in _types(resp)
-    assert _calls(_say(client, "Hey Rocky, roll me a d20")) == []
+    assert _calls(_say(client, "Hey Rocky, roll me a d20")) == [("play_emotion", {"emotion": "attentive"})]
 
 
 def test_an_ambient_line_the_reaction_call_answers_none_still_idles(env):

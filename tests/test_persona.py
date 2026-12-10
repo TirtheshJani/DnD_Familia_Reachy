@@ -63,7 +63,8 @@ def test_shipped_example_persona_is_rocky_with_intent_gestures():
     (app 1.0.1 play_emotion silently randomises an unknown id such as proud1)."""
     per = load_persona(Path(__file__).parent.parent / "config" / "persona.example.yaml")
     assert per.name == "Rocky" and "rocky" in per.aliases
-    intents = {"attentive", "happy", "surprised", "thinking", "success", "sad", "scared", "sleepy", "welcoming"}
+    intents = {"attentive", "happy", "surprised", "thinking", "success", "sad", "scared", "sleepy", "welcoming",
+               "yes_understanding"}
     for mood, (tool, arg) in per.gestures.items():
         assert tool == "play_emotion", mood
         assert arg in intents, f"{mood} uses {arg!r}, not an app emotion intent"

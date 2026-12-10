@@ -292,7 +292,7 @@ def test_a_revised_line_carries_the_preface_its_superseded_version_took(env):
     the live 6 s gesture gap."""
     client, _fake, _tmp, app = env
     first = _calls(_turn(client, [SYSTEM, _msg("user", "Understudy, what's the DC?")]))
-    assert first == [("head_tracking", {"enabled": True})]
+    assert first == [("head_tracking", {"enabled": True}), ("play_emotion", {"emotion": "attentive"})]
     revised = [SYSTEM, _msg("user", "Understudy, what's the DC? For the lock, I mean.")]
     assert _calls(_turn(client, revised)) == first
     assert _calls(_turn(client, revised[:1] + [_msg("user", "Understudy, what's the DC? For the lock, I mean it.")])) == first
