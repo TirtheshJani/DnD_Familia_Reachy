@@ -29,6 +29,9 @@ class Upstream:
         self._local = threading.local()
         self._sessions_lock = threading.Lock()
         self._sessions: list[requests.Session] = []
+        # Requests sent to the generate slot so far, live or warmup. The startup warmup
+        # that waits for llama (app.main) skips itself once a live turn has gone out.
+        self.started = 0
 
     def _session(self) -> requests.Session:
         sess = getattr(self._local, "session", None)
@@ -64,6 +67,7 @@ class Upstream:
         return out
 
     def _post(self, body: dict) -> requests.Response:
+        self.started += 1
         r = self._session().post(f"{self.base_url}/responses", json=self._with_defaults(body, stream=True),
                                  stream=True, timeout=self.timeout_s)
         r.raise_for_status()
@@ -79,6 +83,7 @@ class Upstream:
         tools, so no brain-side tool round trip is attempted on this path.
         """
         body = self._with_defaults(copy.deepcopy(req), stream=False)
+        self.started += 1
         r = self._session().post(f"{self.base_url}/responses", json=body, timeout=(self.timeout_s[0], 60))
         r.raise_for_status()
         return r.json()

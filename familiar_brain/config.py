@@ -26,6 +26,10 @@ class Upstream:
     # generate_slot and classify_slot, and start_all.sh runs -np 3 to have it. Defaulted
     # so a brain.toml written before it existed still loads.
     summary_slot: int = 2
+    # At startup, how long to wait for llama-server to load its model before the LLM warmup
+    # and the learner's catch-up give up, and how often to ask its /health meanwhile.
+    ready_timeout_s: float = 300.0
+    ready_poll_s: float = 2.0
 
 
 @dataclass(frozen=True)

@@ -149,3 +149,13 @@ def test_shipped_slots_are_distinct_and_all_exist_in_llama_server():
     np_, ctx = int(m.group(1)), int(m.group(2))
     assert np_ == 3 and max(slots) < np_
     assert ctx // np_ >= 12288
+
+def test_llama_readiness_wait_defaults_and_ships_in_brain_toml(tmp_path):
+    """How long the brain waits for llama-server to load before its startup warmup and
+    learning catch-up give up, and how often it asks /health meanwhile."""
+    p = tmp_path / "brain.toml"
+    p.write_text(MINIMAL)
+    cfg = load_config(p)
+    assert cfg.upstream.ready_timeout_s == 300.0 and cfg.upstream.ready_poll_s == 2.0
+    shipped = load_config(Path(__file__).resolve().parents[1] / "config" / "brain.toml").upstream
+    assert (shipped.ready_timeout_s, shipped.ready_poll_s) == (300.0, 2.0)
