@@ -67,7 +67,10 @@ def test_addressed_turn_carries_what_you_know(env):
     assert gen, "the addressed turn never reached the upstream"
     instr = gen[-1]["body"]["instructions"]
     assert "What you know:" in instr and "Grappling" in instr
-    assert instr.index("What you know:") < instr.index("You are Understudy")
+    # Per-turn context goes after the stable persona and rules, below the marker line,
+    # so llama-server can reuse its cache for everything above it.
+    marker = instr.index("--- context for this line ---")
+    assert instr.index("You are Understudy") < marker < instr.index("What you know:")
 
 
 def test_ignored_turn_does_no_generation(env):

@@ -1,6 +1,7 @@
+import os
 from pathlib import Path
 import pytest
-from familiar_brain.persona import load_persona, render_system_prompt, PersonaError
+from familiar_brain.persona import LENGTH_BLOCKS, load_persona, render_system_prompt, PersonaError
 
 GOOD = """
 name: Understudy
@@ -145,8 +146,51 @@ def test_speaker_role_persona_context_preserves_invariants(tmp_path):
         thk = render_system_prompt(per, mode="thinking", speaker_role=role)
         assert expected in fam
         assert "Vacoran Amulet" in fam
-        assert fam.rsplit("\n\n", 1)[0] == thk.rsplit("\n\n", 1)[0]
+        # The speaker line now follows the length block, below the marker, so the mode
+        # changes the length block and nothing else.
+        assert fam.replace(LENGTH_BLOCKS["familiar"], "") == thk.replace(LENGTH_BLOCKS["thinking"], "")
         for phrase in ("stage direction", "asterisk", "spoken aloud", "your own movements", "by name"):
             assert phrase not in fam.lower(), phrase
 
 
+
+
+MARKER = "--- context for this line ---"
+CTX_GRAPPLE = (
+    "What you know:\n"
+    "- [rules] Grappling (2014 rules): When you want to grab a creature or wrestle with it, "
+    "you can use the Attack action to make a special melee attack, a grapple.\n"
+    "- [sessions] The cistern: the party found a sealed door under the docks of Nephria."
+)
+CTX_INJURY = (
+    "What you know:\n"
+    "- [homebrew] Injuries: on a critical hit against you, roll on the injury table.\n"
+    "- [sessions] Bellwarden Corvus owes Brokk a favour after the train job."
+)
+
+
+def test_prompt_prefix_is_stable_across_contexts(tmp_path: Path):
+    """llama-server reuses its cache only for the prompt prefix that matches the last
+    request. On 2026-11-26 the retrieved context led the prompt, so every addressed turn
+    re-read 3,000 to 3,400 tokens (1.0 to 1.2 s of prompt eval). Everything per turn now
+    sits after the marker line, so two turns share almost all of the prompt."""
+    p = tmp_path / "persona.yaml"; p.write_text(GOOD)
+    per = load_persona(p)
+    a = render_system_prompt(per, CTX_GRAPPLE, speaker_role="Brokk")
+    b = render_system_prompt(per, CTX_INJURY, speaker_role="DM")
+    common = os.path.commonprefix([a, b])
+    assert len(common) >= 0.7 * min(len(a), len(b)), (len(common), len(a), len(b))
+    assert MARKER in common
+
+
+def test_prompt_still_contains_context_and_rules(tmp_path: Path):
+    p = tmp_path / "persona.yaml"; p.write_text(GOOD)
+    prompt = render_system_prompt(load_persona(p), CTX_GRAPPLE, speaker_role="Krag")
+    stable, per_turn = prompt.split(MARKER)
+    for rule in ("You are Understudy", "Curious about mortals", "spiders", "roll tool",
+                 "never speak for the Dungeon Master", "Never name or identify a person",
+                 "two spoken sentences"):
+        assert rule in stable, rule
+    assert CTX_GRAPPLE in per_turn and "What you know" not in stable
+    assert "Current speaker: Krag" in per_turn and "Current speaker" not in stable
+    assert per_turn.index("What you know") < per_turn.index("Current speaker")

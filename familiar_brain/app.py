@@ -556,7 +556,8 @@ def create_app(config_path: Path | str = "config/brain.toml") -> Flask:
             pass
 
     def _instructions(text: str, timer: TurnTimer, *, speaker_role: str | None = None) -> str:
-        """Retrieve for this utterance and prepend the result to the system prompt.
+        """Retrieve for this utterance and put the result at the end of the system prompt,
+        below the stable part llama-server keeps cached (persona.render_system_prompt).
 
         Only ever called on an ADDRESSED turn, so an ignored line costs no retrieval. A
         continuation passes no text, so it costs none either. The length block follows

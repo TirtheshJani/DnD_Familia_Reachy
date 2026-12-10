@@ -1701,6 +1701,71 @@ Entries P32 to P35.
 
 Entries P36 to P39.
 
+## P36. Stop re-reading the prompt every turn (2026-12-09)
+
+**What changed.** `persona.render_system_prompt` now puts everything that is the same from
+turn to turn first: persona and manner, campaign and party roster, the fixed rules
+(off limits, secrets, Dungeon Master, roll tool, sight), the behaviour dials and the
+length block for the reply mode. Then comes one marker line, `--- context for this line ---`
+(`persona.CONTEXT_MARKER`), then the retrieved "What you know" block, then the
+"Current speaker" line. Before, the retrieved context led the prompt and the speaker line
+sat in the middle, so no two addressed turns shared a prefix. Nothing per turn stays above
+the marker: the prompt has no time of day, mood or recent lines in it, and the behaviour
+dials, camera state, mode and campaign change only when someone changes them.
+`upstream.Upstream._with_defaults` now sends `"cache_prompt": true` on every llama request
+(streamed and non-streamed). It was not set anywhere before. llama-server already caches
+by default (the 2026-11-26 `llama.log` shows a 50 token prompt eval at task 31 and an
+`n_past` reuse at task 41), so this states the intent rather than switching anything on.
+`app._instructions` changed only its docstring. Signature of `render_system_prompt`
+unchanged.
+
+**Differs from the plan.** (1) When there is no retrieved context and no speaker role, the
+marker is left out, because nothing follows it. Those prompts come out byte for byte as
+before, which keeps the existing "the prompt ends with the length block" checks
+(`test_persona_cannot_override_fixed_blocks`, the e2e mode checks) valid. (2)
+`test_speaker_role_persona_context_preserves_invariants` compared the prompts up to the last
+blank line, which assumed the length block was last. It now checks that familiar and
+thinking prompts differ only in the length block. (3) `test_addressed_turn_carries_what_you_know`
+in `tests/test_app_knowledge.py` asserted context before persona. It now asserts persona,
+then marker, then context. (4) I added a test in `tests/test_upstream.py` for
+`cache_prompt`, a file the plan does not list.
+
+**Evidence and the expected live gain.** In the 2026-11-26 `llama.log` the addressed turns
+evaluated the whole prompt every time: 3,164 tokens in 1,185 ms (task 572), 3,184 tokens in
+840 ms (task 615), 3,108 tokens in 1,049 ms (task 914), 2,995 tokens in 1,037 ms
+(task 1075). With the shipped `config/persona.yaml` the stable part of the system prompt is
+now about 2,420 characters, and two prompts with different context and speaker share their
+first 2,469 characters.
+
+The plan expects this change to bring prompt eval under 800 tokens on the second
+addressed turn (the Task 14 check). It probably will not, on its own. The Gemma 4 chat
+template in the GGUF the laptop runs (`gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf`, read from
+its `tokenizer.chat_template`) writes the system text first and the tool declarations
+after it, inside the same system turn, and the conversation history after that. So the
+retrieved context, now at the end of the instructions, still sits in front of every tool
+declaration and the whole history, and llama re-reads all of it each turn. The brain's
+own tool specs are 2,327 characters of JSON, and the robot app adds its own tools on top.
+The reuse this change wins is the stable instructions: roughly 550 to 650 tokens
+(estimated at about 4 characters a token, not measured) of a
+3,000 to 3,400 token prompt, which is about 0.2 s at the logged prompt-eval rate. To get
+under 800 tokens, move the per-turn tail (everything below the marker) out of
+`instructions` and into the last input item, so the tools and history come before it.
+That changes what `_instructions` returns and how `with_instructions_and_tools` builds the
+request, which is beyond Task 6 as written. Lanes A and C also edit `app.py`, so it is
+left for Task 13 or Task 14 to decide once a live `llama.log` shows the real number.
+
+**Tests added.** `tests/test_persona.py::test_prompt_prefix_is_stable_across_contexts`,
+`tests/test_persona.py::test_prompt_still_contains_context_and_rules`,
+`tests/test_upstream.py::test_requests_ask_llama_to_reuse_its_prompt_cache`. Updated:
+`tests/test_persona.py::test_speaker_role_persona_context_preserves_invariants`,
+`tests/test_app_knowledge.py::test_addressed_turn_carries_what_you_know`.
+
+**Test runs.** The 18 test files that touch the prompt, the upstream or the instructions
+(e2e tiers 1 to 4 included) gave 445 passed and 12 failed. The same 12 fail the same way
+with this change stashed. They need gitignored repo notes and session files
+(`test_t1_f08_*`, `test_t1_f12_*`, `test_t2_f08_*`, `test_t2_f12_4`, `test_t3_01`,
+`test_t3_22`, `test_t4_07`) that this worktree does not have.
+
 <!-- end of lane B section -->
 
 ### Lane C: expression and voice (Tasks 10 to 12)
